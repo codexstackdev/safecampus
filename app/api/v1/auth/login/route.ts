@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
       { expiresIn: "1d" },
     );
     const response = NextResponse.json(
-      { success: true, message: "Logged in successfully" },
+      { success: true, message: "Logged in successfully", role: user.role },
       { status: 200 },
     );
     response.cookies.set({

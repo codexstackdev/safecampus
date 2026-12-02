@@ -16,10 +16,19 @@ import {
 import { loginFunc, registerFunc } from "@/hooks/action";
 import { toast } from "sonner";
 import { Spinner } from "@/components/ui/spinner";
+import { useRouter } from "next/navigation";
+
+const ROLE_HOME: Record<string, string> = {
+  admin: "/admin",
+  reporter: "/reporter",
+  security: "/security",
+};
+
 
 const Page = () => {
   const [register, setRegister] = useState(false);
   const [loading, setLoading] = useState(false);
+  const router = useRouter();
   const [regData, setReg] = useState({
     fullName: "",
     email: "",
@@ -62,6 +71,8 @@ const Page = () => {
       const data = await loginFunc(regData.email, regData.password);
       if(data.success){
         toast.success(data.message);
+        router.replace(ROLE_HOME[data.role] ?? "/");
+        router.refresh(); 
       }
       else{
         toast.error(data.message);
