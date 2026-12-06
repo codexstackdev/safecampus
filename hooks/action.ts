@@ -58,6 +58,7 @@ export async function loginFunc(email: string, password: string) {
   }
 }
 
+
 export const logoutFunc = () => request("/api/v1/auth/logout", "POST");
 //end of auth
 
@@ -65,6 +66,7 @@ export const logoutFunc = () => request("/api/v1/auth/logout", "POST");
 export const getAdmin = () => request("/api/v1/admin?type=me", "GET");
 
 export const getUsers = () => request("/api/v1/admin?type=users", "GET");
+
 
 export const getResponders = () =>
   request("/api/v1/admin?type=users&role=Security", "GET");
@@ -130,8 +132,14 @@ export const updateIncident = (
 ) => request("/api/v1/incidents", "PATCH", { id, ...changes });
 //end of incidents
 
+//me (any logged-in role)
 export const getMe = () => request("/api/v1/me", "GET");
 
+export const updateMe = (phoneNumber: string) =>
+  request("/api/v1/me", "PATCH", { phoneNumber });
+//end of me
+
+//notifications
 export const getNotifications = () => request("/api/v1/notifications", "GET");
 
 export const sendNotification = (p: {

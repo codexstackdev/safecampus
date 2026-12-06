@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -32,141 +32,63 @@ import {
   Users,
   Zap,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { IncidentProp, MeProp, NotificationProp } from "@/hooks/types";
+import {
+  createIncident,
+  getCategories,
+  getIncidents,
+  getMe,
+  getNotifications,
+  logoutFunc,
+  updateMe,
+} from "@/hooks/action";
 
 type View = "home" | "submit" | "track" | "reports" | "alerts" | "profile";
 type IncidentStatus = "Reported" | "Acknowledged" | "Responding" | "Resolved";
-type Report = {
-  id: string;
-  category: string;
-  location: string;
-  reporter: string;
-  time: string;
-  status: IncidentStatus;
+type Report = IncidentProp;
+type Label = "concern" | "accident" | "disaster";
+type ApiCategory = {
+  _id: string;
+  categoryName: string;
+  description: string;
+  label: Label;
+  status: "active" | "inactive";
 };
 type Notice = {
+  id: string;
   type: string;
   title: string;
   description: string;
-  time: string;
-  unread: boolean;
+  createdAt: string;
   kind: "Emergency" | "Update";
   icon: typeof Activity;
 };
 
-const categoryMeta = [
-  {
-    name: "Medical Emergency",
-    icon: HeartPulse,
-    color: "bg-primary/10 text-primary",
-    description: "Illness, injury, or urgent medical assistance",
-  },
-  {
-    name: "Fire Incident",
-    icon: Flame,
-    color: "bg-destructive/10 text-destructive",
-    description: "Fire, smoke, or possible gas leak",
-  },
-  {
-    name: "Accident",
-    icon: TriangleAlert,
-    color: "bg-chart-3/10 text-chart-3",
-    description: "Vehicle or workplace-related accidents",
-  },
-  {
-    name: "Security Concern",
-    icon: Shield,
-    color: "bg-chart-2/10 text-chart-2",
-    description: "Threats, suspicious activity, or violence",
-  },
-  {
-    name: "Disaster-Related",
-    icon: Zap,
-    color: "bg-chart-5/10 text-chart-5",
-    description: "Typhoon, earthquake, flood, or disaster",
-  },
+const READ_KEY = "safecampus:read-notices";
+
+// icon + color for a category: by name first, then by its label
+const visualRules = [
+  { key: "fire", icon: Flame, color: "bg-destructive/10 text-destructive" },
+  { key: "medic", icon: HeartPulse, color: "bg-primary/10 text-primary" },
+  { key: "secur", icon: Shield, color: "bg-chart-2/10 text-chart-2" },
+  { key: "accident", icon: TriangleAlert, color: "bg-chart-3/10 text-chart-3" },
+  { key: "disaster", icon: Zap, color: "bg-chart-5/10 text-chart-5" },
 ];
 
-const initialReports: Report[] = [
-  {
-    id: "EMG-2025-1048",
-    category: "Fire Incident",
-    location: "Science Building, Room 204",
-    reporter: "Maria Santos",
-    time: "2 min ago",
-    status: "Reported",
-  },
-  {
-    id: "EMG-2025-1047",
-    category: "Medical Emergency",
-    location: "University Gymnasium",
-    reporter: "Maria Santos",
-    time: "8 min ago",
-    status: "Responding",
-  },
-  {
-    id: "EMG-2025-1046",
-    category: "Security Concern",
-    location: "Main Gate",
-    reporter: "Maria Santos",
-    time: "21 min ago",
-    status: "Acknowledged",
-  },
-  {
-    id: "EMG-2025-1045",
-    category: "Accident",
-    location: "Engineering Workshop",
-    reporter: "Maria Santos",
-    time: "44 min ago",
-    status: "Resolved",
-  },
-  {
-    id: "EMG-2025-1044",
-    category: "Disaster-Related",
-    location: "Admin Building",
-    reporter: "Maria Santos",
-    time: "1 hr ago",
-    status: "Resolved",
-  },
-];
+const labelVisuals: Record<Label, { icon: typeof Flame; color: string }> = {
+  concern: { icon: Shield, color: "bg-chart-2/10 text-chart-2" },
+  accident: { icon: TriangleAlert, color: "bg-chart-3/10 text-chart-3" },
+  disaster: { icon: Zap, color: "bg-chart-5/10 text-chart-5" },
+};
 
-const initialNotices: Notice[] = [
-  {
-    type: "Status update",
-    title: "Responder is on the way",
-    description: "Unit 2 is approaching Science Building.",
-    time: "2 min ago",
-    unread: true,
-    kind: "Update",
-    icon: Activity,
-  },
-  {
-    type: "Emergency alert",
-    title: "Heavy rainfall advisory",
-    description: "Avoid low-lying areas near the East Gate.",
-    time: "18 min ago",
-    unread: true,
-    kind: "Emergency",
-    icon: AlertTriangle,
-  },
-  {
-    type: "Status update",
-    title: "Report acknowledged",
-    description: "Campus Security acknowledged EMG-2025-1049.",
-    time: "22 min ago",
-    unread: false,
-    kind: "Update",
-    icon: CheckCircle2,
-  },
-  {
-    type: "Campus announcement",
-    title: "Fire drill on Friday",
-    description: "A campus-wide fire drill will begin at 9:00 AM.",
-    time: "Yesterday",
-    unread: false,
-    kind: "Update",
-    icon: Megaphone,
-  },
-];
+const visualFor = (name: string, label?: Label) => {
+  const lower = name.toLowerCase();
+  const hit = visualRules.find((rule) => lower.includes(rule.key));
+  if (hit) return { icon: hit.icon, color: hit.color };
+  if (label) return labelVisuals[label];
+  return { icon: ClipboardList, color: "bg-primary/10 text-primary" };
+};
 
 const navItems: { key: View; label: string; icon: typeof Home }[] = [
   { key: "home", label: "Home", icon: Home },
@@ -188,6 +110,55 @@ const statusDots: Record<IncidentStatus, string> = {
   Responding: "bg-primary",
   Resolved: "bg-chart-5",
 };
+
+const statusBanner: Record<IncidentStatus, { label: string; text: string }> = {
+  Reported: {
+    label: "Report received",
+    text: "Waiting for Campus Security",
+  },
+  Acknowledged: {
+    label: "Report acknowledged",
+    text: "Security is reviewing your report",
+  },
+  Responding: { label: "Response in progress", text: "Help is on the way" },
+  Resolved: {
+    label: "Incident closed",
+    text: "This incident has been resolved",
+  },
+};
+
+const timeAgoFrom = (iso: string, now: number) => {
+  if (!now) return "";
+  const mins = Math.floor((now - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} hr ago`;
+  return `${Math.floor(hrs / 24)} d ago`;
+};
+
+const clock = (iso: string) =>
+  new Date(iso).toLocaleTimeString("en-PH", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Manila",
+  });
+
+// 639175550182 -> +63 917 555 0182
+const formatPhone = (value?: string) => {
+  const digits = (value ?? "").replace(/\D/g, "");
+  if (digits.startsWith("63") && digits.length === 12)
+    return `+63 ${digits.slice(2, 5)} ${digits.slice(5, 8)} ${digits.slice(8)}`;
+  return value ?? "";
+};
+
+const initialsOf = (name?: string) =>
+  (name ?? "")
+    .split(" ")
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
 function BrandMark({ compact = false }: { compact?: boolean }) {
   return (
@@ -232,16 +203,16 @@ function SectionTitle({
 
 function ReportCard({
   report,
+  time,
   onSelect,
   expanded = false,
 }: {
   report: Report;
+  time: string;
   onSelect: () => void;
   expanded?: boolean;
 }) {
-  const category = categoryMeta.find((item) => item.name === report.category);
-  const Icon = category?.icon ?? ClipboardList;
-  const iconColor = category?.color ?? "bg-primary/10 text-primary";
+  const { icon: Icon, color: iconColor } = visualFor(report.category);
   return (
     <button
       type="button"
@@ -262,7 +233,7 @@ function ReportCard({
           {report.location}
         </span>
         <span className="mt-1 block truncate text-2.25 text-muted-foreground">
-          {report.id} · {report.time}
+          {report.id} · {time}
         </span>
       </span>
       <span className="flex shrink-0 flex-col items-end justify-between self-stretch">
@@ -274,29 +245,94 @@ function ReportCard({
 }
 
 export default function Page() {
+  const router = useRouter();
   const [view, setView] = useState<View>("home");
-  const [reports, setReports] = useState<Report[]>(initialReports);
-  const [activeReportId, setActiveReportId] = useState("EMG-2025-1048");
+  const [me, setMe] = useState<MeProp | null>(null);
+  const [reports, setReports] = useState<Report[]>([]);
+  const [categories, setCategories] = useState<ApiCategory[]>([]);
+  const [announcements, setAnnouncements] = useState<NotificationProp[]>([]);
+  const [readIds, setReadIds] = useState<string[]>([]);
+  const [now, setNow] = useState(0);
+  const [activeReportId, setActiveReportId] = useState("");
   const [step, setStep] = useState(1);
-  const [selectedCategory, setSelectedCategory] = useState("Fire Incident");
-  const [building, setBuilding] = useState("Science Building");
-  const [landmark, setLandmark] = useState("Room 204");
+  const [selectedCategoryId, setSelectedCategoryId] = useState("");
+  const [building, setBuilding] = useState("");
+  const [landmark, setLandmark] = useState("");
   const [locationMessage, setLocationMessage] = useState("");
-  const [description, setDescription] = useState(
-    "There is smoke coming from the electrical panel at the back of Room 204. Everyone has evacuated the room. No injuries reported.",
-  );
+  const [description, setDescription] = useState("");
   const [photoName, setPhotoName] = useState("");
   const [confirmed, setConfirmed] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [reportFilter, setReportFilter] = useState("All");
   const [noticeFilter, setNoticeFilter] = useState("All");
-  const [notices, setNotices] = useState<Notice[]>(initialNotices);
-  const [phone, setPhone] = useState("+63 917 555 0182");
-  const [phoneDraft, setPhoneDraft] = useState(phone);
+  const [phoneDraft, setPhoneDraft] = useState("");
+  const [phoneError, setPhoneError] = useState("");
   const [editingPhone, setEditingPhone] = useState(false);
 
-  const activeReport =
-    reports.find((report) => report.id === activeReportId) ?? reports[0];
+  // who is logged in + the categories reporters can choose from (one time)
+  useEffect(() => {
+    getMe().then((res) => {
+      if (res.success) setMe(res.data);
+    });
+    getCategories().then((res) => {
+      if (res.success) setCategories(res.data);
+    });
+  }, []);
+
+  // my reports + announcements load now and refresh every 15s
+  useEffect(() => {
+    const refresh = () => {
+      getIncidents().then((res) => {
+        if (res.success) setReports(res.data);
+      });
+      getNotifications().then((res) => {
+        if (res.success) setAnnouncements(res.data);
+      });
+    };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // clock (drives the "x min ago" labels and the greeting) + saved read state
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const first = setTimeout(() => {
+      tick();
+      try {
+        const saved = localStorage.getItem(READ_KEY);
+        if (saved) setReadIds(JSON.parse(saved));
+      } catch {
+        // storage unavailable: everything just shows as unread
+      }
+    }, 0);
+    const timer = setInterval(tick, 30000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, []);
+
+  const ago = (iso: string) => timeAgoFrom(iso, now);
+
+  const markRead = (ids: string[]) => {
+    const next = Array.from(new Set([...readIds, ...ids])).slice(-500);
+    setReadIds(next);
+    try {
+      localStorage.setItem(READ_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const activeReport = reports.find((report) => report._id === activeReportId);
+  const selectedCategory = categories.find(
+    (category) => category._id === selectedCategoryId,
+  );
+  const phone = formatPhone(me?.phoneNumber);
+
   const pageTitles: Record<View, string> = {
     home: "",
     submit: "Report Emergency",
@@ -314,14 +350,57 @@ export default function Page() {
     profile: "Your SafeCampus account",
   };
 
+  // notifications = announcements from security + status updates on my reports
+  const notices: Notice[] = [
+    ...announcements.map(
+      (item): Notice => ({
+        id: `n:${item._id}`,
+        type: item.type,
+        title: item.title,
+        description: item.message,
+        createdAt: item.createdAt,
+        kind:
+          item.type === "Emergency Alert" || item.priority === "Critical"
+            ? "Emergency"
+            : "Update",
+        icon: item.type === "Emergency Alert" ? AlertTriangle : Megaphone,
+      }),
+    ),
+    ...reports.flatMap((report) =>
+      report.updates
+        .filter((update) => update.message !== "Report received")
+        .map(
+          (update): Notice => ({
+            id: `u:${report._id}:${update.createdAt}`,
+            type: "Status update",
+            title: update.message,
+            description: `${report.id} · ${update.author}`,
+            createdAt: update.createdAt,
+            kind: "Update",
+            icon: Activity,
+          }),
+        ),
+    ),
+  ].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const isUnread = (notice: Notice) => !readIds.includes(notice.id);
+  const unreadCount = notices.filter(isUnread).length;
+  const markAllRead = () => markRead(notices.map((notice) => notice.id));
+
   const openReport = (report: Report) => {
-    setActiveReportId(report.id);
+    setActiveReportId(report._id);
     setView("track");
   };
 
-  const startReport = (category = "Fire Incident") => {
-    setSelectedCategory(category);
-    setStep(1);
+  const startReport = (categoryId = "") => {
+    setSelectedCategoryId(categoryId);
+    setStep(categoryId ? 2 : 1);
+    setBuilding("");
+    setLandmark("");
+    setDescription("");
+    setPhotoName("");
+    setLocationMessage("");
+    setSubmitError("");
     setReportSubmitted(false);
     setConfirmed(true);
     setView("submit");
@@ -350,32 +429,35 @@ export default function Page() {
     );
   };
 
-  const submitReport = (event: FormEvent<HTMLFormElement>) => {
+  const submitReport = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (step < 4) {
       setStep((current) => current + 1);
       return;
     }
-    const id = `EMG-2025-${String(Date.now()).slice(-4)}`;
-    const newReport: Report = {
-      id,
-      category: selectedCategory,
+    if (!selectedCategoryId) return setSubmitError("Choose an emergency type.");
+
+    setSubmitting(true);
+    setSubmitError("");
+    const res = await createIncident({
+      categoryId: selectedCategoryId,
       location: [building, landmark].filter(Boolean).join(", "),
-      reporter: "Maria Santos",
-      time: "Just now",
-      status: "Reported",
-    };
-    setReports((current) => [newReport, ...current]);
-    setActiveReportId(id);
+      description,
+    });
+    setSubmitting(false);
+    if (!res.success) return setSubmitError(res.message);
+
+    setReports((current) => [res.data, ...current]);
+    setActiveReportId(res.data._id);
     setReportSubmitted(true);
   };
 
-  const updateNoticeRead = (index: number) => {
-    setNotices((current) =>
-      current.map((notice, itemIndex) =>
-        itemIndex === index ? { ...notice, unread: false } : notice,
-      ),
-    );
+  const savePhone = async () => {
+    setPhoneError("");
+    const res = await updateMe(phoneDraft);
+    if (!res.success) return setPhoneError(res.message);
+    setMe(res.data);
+    setEditingPhone(false);
   };
 
   const filteredReports = reports.filter((report) => {
@@ -391,7 +473,17 @@ export default function Page() {
   });
 
   const showBottomNav = ["home", "reports", "alerts", "profile"].includes(view);
-  const unreadCount = notices.filter((notice) => notice.unread).length;
+  const latestAnnouncement = announcements[0];
+
+  const greeting = !now
+    ? "Hello,"
+    : new Date(now).getHours() < 12
+      ? "Good morning,"
+      : new Date(now).getHours() < 18
+        ? "Good afternoon,"
+        : "Good evening,";
+
+  const signOut = () => logoutFunc().then(() => router.replace("/"));
 
   const mobileHeader = (
     <header className="sticky top-0 z-30 flex h-17 items-center justify-between border-b border-border bg-background/95 px-4 backdrop-blur lg:hidden">
@@ -442,18 +534,14 @@ export default function Page() {
       ) : view === "alerts" ? (
         <button
           type="button"
-          onClick={() =>
-            setNotices((current) =>
-              current.map((notice) => ({ ...notice, unread: false })),
-            )
-          }
+          onClick={markAllRead}
           className="text-xs font-semibold text-primary"
         >
           Mark all read
         </button>
       ) : (
         <span className="grid size-9.5 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-          MS
+          {initialsOf(me?.fullName)}
         </span>
       )}
     </header>
@@ -508,14 +596,22 @@ export default function Page() {
       </div>
       <div className="mt-4 flex items-center gap-3 rounded-lg bg-muted p-3">
         <span className="grid size-9 place-items-center rounded-lg bg-primary/10 text-xs font-bold text-primary">
-          MS
+          {initialsOf(me?.fullName)}
         </span>
         <span className="min-w-0 flex-1">
-          <strong className="block truncate text-xs">Maria Santos</strong>
+          <strong className="block truncate text-xs">{me?.fullName}</strong>
           <span className="text-[10px] text-muted-foreground">
             Student reporter
           </span>
         </span>
+        <button
+          type="button"
+          aria-label="Sign out"
+          onClick={signOut}
+          className="grid size-8 place-items-center rounded-lg text-muted-foreground hover:bg-accent"
+        >
+          <LogOut className="size-4" />
+        </button>
       </div>
     </aside>
   );
@@ -526,9 +622,9 @@ export default function Page() {
         <div className="space-y-6">
           <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <p className="text-sm text-muted-foreground">Good morning,</p>
+              <p className="text-sm text-muted-foreground">{greeting}</p>
               <h2 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
-                Maria Santos
+                {me?.fullName}
               </h2>
               <p className="mt-2 inline-flex items-center gap-1.5 text-sm text-muted-foreground">
                 <MapPin className="size-4" /> Talisay Campus
@@ -559,19 +655,24 @@ export default function Page() {
             <ChevronRight className="size-6 shrink-0" />
           </button>
 
-          <section className="flex items-start gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 text-primary sm:items-center">
-            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10">
-              <Megaphone className="size-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <h3 className="text-sm font-bold">Campus Safety Advisory</h3>
-              <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm">
-                Heavy rainfall expected this afternoon. Stay alert and avoid
-                flooded areas.
-              </p>
-            </div>
-            <ChevronRight className="mt-2 size-5 shrink-0 text-muted-foreground sm:mt-0" />
-          </section>
+          {latestAnnouncement && (
+            <button
+              type="button"
+              onClick={() => setView("alerts")}
+              className="flex w-full items-start gap-3 rounded-xl border border-primary/20 bg-primary/5 p-4 text-left text-primary sm:items-center"
+            >
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10">
+                <Megaphone className="size-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold">{latestAnnouncement.title}</h3>
+                <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground sm:text-sm">
+                  {latestAnnouncement.message}
+                </p>
+              </div>
+              <ChevronRight className="mt-2 size-5 shrink-0 text-muted-foreground sm:mt-0" />
+            </button>
+          )}
 
           <section>
             <SectionTitle
@@ -579,21 +680,34 @@ export default function Page() {
               subtitle="Choose an emergency type"
             />
             <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-              {categoryMeta.map(({ name, icon: Icon, color }) => (
-                <button
-                  key={name}
-                  type="button"
-                  onClick={() => startReport(name)}
-                  className="flex min-h-26 flex-col items-start gap-3 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                >
-                  <span
-                    className={`grid size-10 place-items-center rounded-xl ${color}`}
+              {categories.map((category) => {
+                const { icon: Icon, color } = visualFor(
+                  category.categoryName,
+                  category.label,
+                );
+                return (
+                  <button
+                    key={category._id}
+                    type="button"
+                    onClick={() => startReport(category._id)}
+                    className="flex min-h-26 flex-col items-start gap-3 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   >
-                    <Icon className="size-5" />
-                  </span>
-                  <strong className="text-xs leading-4">{name}</strong>
-                </button>
-              ))}
+                    <span
+                      className={`grid size-10 place-items-center rounded-xl ${color}`}
+                    >
+                      <Icon className="size-5" />
+                    </span>
+                    <strong className="text-xs leading-4">
+                      {category.categoryName}
+                    </strong>
+                  </button>
+                );
+              })}
+              {categories.length === 0 && (
+                <p className="col-span-full rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                  No emergency categories are available right now.
+                </p>
+              )}
             </div>
           </section>
 
@@ -611,11 +725,17 @@ export default function Page() {
             <div className="mt-3 flex flex-col gap-2.5">
               {reports.slice(0, 2).map((report) => (
                 <ReportCard
-                  key={report.id}
+                  key={report._id}
                   report={report}
+                  time={ago(report.createdAt)}
                   onSelect={() => openReport(report)}
                 />
               ))}
+              {reports.length === 0 && (
+                <div className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                  You haven&apos;t submitted any reports yet.
+                </div>
+              )}
             </div>
           </section>
         </div>
@@ -623,7 +743,7 @@ export default function Page() {
     }
 
     if (view === "submit") {
-      if (reportSubmitted) {
+      if (reportSubmitted && activeReport) {
         return (
           <section className="mx-auto flex min-h-[65vh] max-w-lg flex-col items-center justify-center rounded-2xl border border-border bg-card px-6 py-12 text-center shadow-sm sm:px-10">
             <span className="mb-7 grid size-20 place-items-center rounded-full bg-chart-5/10 text-chart-5 ring-8 ring-chart-5/5">
@@ -644,7 +764,7 @@ export default function Page() {
                 Emergency ID
               </span>
               <strong className="mt-1 block text-2xl font-bold text-primary">
-                {activeReportId}
+                {activeReport.id}
               </strong>
               <span className="mt-1 block text-xs text-muted-foreground">
                 Save this number for reference
@@ -653,8 +773,8 @@ export default function Page() {
             <div className="mt-4 flex w-full items-start gap-3 rounded-xl border border-chart-3/20 bg-chart-3/5 p-4 text-left text-chart-3">
               <Info className="mt-0.5 size-5 shrink-0" />
               <p className="text-xs leading-5">
-                Stay in a safe location. A responder may contact you at +63 917
-                555 0182.
+                Stay in a safe location. A responder may contact you
+                {phone ? ` at ${phone}` : ""}.
               </p>
             </div>
             <button
@@ -713,13 +833,18 @@ export default function Page() {
                   Select the category that best describes the situation.
                 </p>
                 <div className="mt-5 flex flex-col gap-2.5">
-                  {categoryMeta.map(
-                    ({ name, icon: Icon, color, description: detail }) => (
+                  {categories.map((category) => {
+                    const { icon: Icon, color } = visualFor(
+                      category.categoryName,
+                      category.label,
+                    );
+                    const selected = selectedCategoryId === category._id;
+                    return (
                       <button
-                        key={name}
+                        key={category._id}
                         type="button"
-                        onClick={() => setSelectedCategory(name)}
-                        className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors ${selectedCategory === name ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border hover:bg-accent"}`}
+                        onClick={() => setSelectedCategoryId(category._id)}
+                        className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-colors ${selected ? "border-primary bg-primary/5 ring-1 ring-primary" : "border-border hover:bg-accent"}`}
                       >
                         <span
                           className={`grid size-11 shrink-0 place-items-center rounded-xl ${color}`}
@@ -727,20 +852,25 @@ export default function Page() {
                           <Icon className="size-5" />
                         </span>
                         <span className="min-w-0 flex-1">
-                          <strong className="block text-sm">{name}</strong>
+                          <strong className="block text-sm">
+                            {category.categoryName}
+                          </strong>
                           <span className="mt-1 block text-xs text-muted-foreground">
-                            {detail}
+                            {category.description}
                           </span>
                         </span>
                         <span
-                          className={`grid size-5 place-items-center rounded-full border ${selectedCategory === name ? "border-primary bg-primary text-primary-foreground" : "border-input text-transparent"}`}
+                          className={`grid size-5 place-items-center rounded-full border ${selected ? "border-primary bg-primary text-primary-foreground" : "border-input text-transparent"}`}
                         >
-                          {selectedCategory === name && (
-                            <Check className="size-3" />
-                          )}
+                          {selected && <Check className="size-3" />}
                         </span>
                       </button>
-                    ),
+                    );
+                  })}
+                  {categories.length === 0 && (
+                    <p className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+                      No emergency categories are available right now.
+                    </p>
                   )}
                 </div>
               </div>
@@ -790,8 +920,9 @@ export default function Page() {
                       <input
                         required
                         value={building}
+                        placeholder="e.g. Science Building"
                         onChange={(event) => setBuilding(event.target.value)}
-                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
+                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
                       />
                     </div>
                   </label>
@@ -804,8 +935,9 @@ export default function Page() {
                       <MapPin className="size-4 shrink-0" />
                       <input
                         value={landmark}
+                        placeholder="e.g. Room 204"
                         onChange={(event) => setLandmark(event.target.value)}
-                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
+                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
                       />
                     </div>
                   </label>
@@ -831,6 +963,7 @@ export default function Page() {
                     maxLength={500}
                     rows={7}
                     value={description}
+                    placeholder="Describe what is happening, who is involved, and whether anyone is hurt."
                     onChange={(event) => setDescription(event.target.value)}
                     className="w-full resize-y rounded-lg border border-input bg-background px-3 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   />
@@ -884,7 +1017,11 @@ export default function Page() {
                 </p>
                 <div className="mt-5 divide-y divide-border rounded-xl border border-border bg-background">
                   {[
-                    ["Emergency type", selectedCategory, 1],
+                    [
+                      "Emergency type",
+                      selectedCategory?.categoryName ?? "Not selected",
+                      1,
+                    ],
                     [
                       "Location",
                       [building, landmark].filter(Boolean).join(", "),
@@ -921,6 +1058,14 @@ export default function Page() {
                     accurate.
                   </span>
                 </label>
+                {submitError && (
+                  <p
+                    role="alert"
+                    className="mt-4 rounded-lg border border-destructive/20 bg-destructive/5 p-3 text-xs text-destructive"
+                  >
+                    {submitError}
+                  </p>
+                )}
               </div>
             )}
 
@@ -936,12 +1081,17 @@ export default function Page() {
               )}
               <button
                 type="submit"
-                disabled={step === 4 && !confirmed}
+                disabled={
+                  submitting ||
+                  (step === 1 && !selectedCategoryId) ||
+                  (step === 4 && !confirmed)
+                }
                 className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg px-4 text-sm font-semibold text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50 lg:max-w-xs ${step === 4 ? "bg-destructive hover:bg-destructive/90" : "bg-primary hover:bg-primary/90"}`}
               >
                 {step === 4 ? (
                   <>
-                    <Siren className="size-4" /> Submit Emergency Report
+                    <Siren className="size-4" />{" "}
+                    {submitting ? "Submitting..." : "Submit Emergency Report"}
                   </>
                 ) : (
                   <>
@@ -956,28 +1106,57 @@ export default function Page() {
     }
 
     if (view === "track") {
+      if (!activeReport) {
+        return (
+          <div className="mx-auto max-w-3xl rounded-xl border border-dashed border-border p-10 text-center">
+            <p className="text-sm font-semibold">Report not found</p>
+            <button
+              type="button"
+              onClick={() => setView("reports")}
+              className="mt-3 text-xs font-semibold text-primary"
+            >
+              Back to my reports
+            </button>
+          </div>
+        );
+      }
+
+      const statusOrder: IncidentStatus[] = [
+        "Reported",
+        "Acknowledged",
+        "Responding",
+        "Resolved",
+      ];
+      const currentIndex = statusOrder.indexOf(activeReport.status);
       const trackingSteps = [
         {
           title: "Reported",
-          time: activeReport.id === "EMG-2025-1048" ? "10:42 AM" : "Just now",
           detail: "Your emergency report was submitted.",
         },
         {
           title: "Acknowledged",
-          time: "10:44 AM",
           detail: "Campus Security reviewed your report.",
         },
         {
           title: "Responding",
-          time: "10:47 AM",
           detail: "Responder is en route to your location.",
         },
         {
           title: "Resolved",
-          time: "Pending",
           detail: "Incident will be marked resolved when safe.",
         },
       ];
+      const stepTime = (title: string, complete: boolean) => {
+        if (title === "Reported") return clock(activeReport.createdAt);
+        const log = activeReport.updates.find(
+          (update) => update.message === `Status changed to ${title}`,
+        );
+        if (log) return clock(log.createdAt);
+        return complete ? "—" : "Pending";
+      };
+      const banner = statusBanner[activeReport.status];
+      const latest = activeReport.updates[0];
+
       return (
         <div className="mx-auto max-w-3xl space-y-5">
           <section className="rounded-2xl border border-border bg-card p-5 shadow-sm sm:p-6">
@@ -998,27 +1177,19 @@ export default function Page() {
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs text-primary-foreground/75">
-                Response in progress
+                {banner.label}
               </span>
-              <strong className="mt-1 block text-sm">Help is on the way</strong>
+              <strong className="mt-1 block text-sm">{banner.text}</strong>
             </span>
             <span className="text-[10px] text-primary-foreground/75">
-              Updated now
+              Updated {ago(latest?.createdAt ?? activeReport.createdAt)}
             </span>
           </section>
           <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
             <SectionTitle title="Report progress" />
             <div className="mt-5">
               {trackingSteps.map((item, index) => {
-                const complete =
-                  index <
-                  (activeReport.status === "Reported"
-                    ? 1
-                    : activeReport.status === "Acknowledged"
-                      ? 2
-                      : activeReport.status === "Responding"
-                        ? 3
-                        : 4);
+                const complete = index <= currentIndex;
                 return (
                   <div
                     key={item.title}
@@ -1045,7 +1216,7 @@ export default function Page() {
                       </span>
                     </span>
                     <time className="text-2.75 text-muted-foreground">
-                      {item.time}
+                      {stepTime(item.title, complete)}
                     </time>
                   </div>
                 );
@@ -1056,33 +1227,42 @@ export default function Page() {
             <SectionTitle title="Assigned responder" />
             <div className="mt-4 flex items-center gap-3">
               <span className="grid size-11 place-items-center rounded-xl bg-primary/10 text-sm font-bold text-primary">
-                RR
+                {activeReport.assignedTo
+                  ? initialsOf(activeReport.assignedTo.fullName)
+                  : "—"}
               </span>
               <span className="min-w-0 flex-1">
-                <strong className="block text-sm">Renato Ramos</strong>
+                <strong className="block text-sm">
+                  {activeReport.assignedTo?.fullName ?? "Not assigned yet"}
+                </strong>
                 <span className="mt-1 block text-xs text-muted-foreground">
-                  Campus Security · Unit 2
+                  {activeReport.assignedTo
+                    ? "Campus Security"
+                    : "A responder will be assigned shortly"}
                 </span>
               </span>
               <a
                 href="tel:+630345450529"
-                aria-label="Call responder"
+                aria-label="Call Campus Security"
                 className="grid size-10 place-items-center rounded-lg bg-primary/10 text-primary"
               >
                 <Phone className="size-4" />
               </a>
             </div>
           </section>
-          <section className="rounded-xl border-l-4 border-primary bg-primary/5 p-4">
-            <div className="flex items-center gap-2 text-primary">
-              <Megaphone className="size-4" />
-              <strong className="text-xs">Latest update · 10:48 AM</strong>
-            </div>
-            <p className="mt-2 text-sm leading-6 text-muted-foreground">
-              “Unit 2 is approaching the Science Building. Please remain at the
-              assembly area and do not re-enter.”
-            </p>
-          </section>
+          {latest && (
+            <section className="rounded-xl border-l-4 border-primary bg-primary/5 p-4">
+              <div className="flex items-center gap-2 text-primary">
+                <Megaphone className="size-4" />
+                <strong className="text-xs">
+                  Latest update · {clock(latest.createdAt)}
+                </strong>
+              </div>
+              <p className="mt-2 text-sm leading-6 text-muted-foreground">
+                “{latest.message}” — {latest.author}
+              </p>
+            </section>
+          )}
         </div>
       );
     }
@@ -1111,8 +1291,9 @@ export default function Page() {
           <div className="flex flex-col gap-2.5">
             {filteredReports.map((report) => (
               <ReportCard
-                key={report.id}
+                key={report._id}
                 report={report}
+                time={ago(report.createdAt)}
                 expanded
                 onSelect={() => openReport(report)}
               />
@@ -1137,11 +1318,7 @@ export default function Page() {
             />
             <button
               type="button"
-              onClick={() =>
-                setNotices((current) =>
-                  current.map((notice) => ({ ...notice, unread: false })),
-                )
-              }
+              onClick={markAllRead}
               className="text-xs font-semibold text-primary hover:text-primary/80"
             >
               Mark all read
@@ -1161,14 +1338,14 @@ export default function Page() {
           </div>
           <div className="overflow-hidden rounded-2xl border border-border bg-card">
             {filteredNotices.map((notice) => {
-              const index = notices.indexOf(notice);
               const Icon = notice.icon;
+              const unread = isUnread(notice);
               return (
                 <button
-                  key={`${notice.title}-${notice.time}`}
+                  key={notice.id}
                   type="button"
-                  onClick={() => updateNoticeRead(index)}
-                  className={`flex w-full items-start gap-3 border-b border-border p-4 text-left last:border-b-0 hover:bg-accent ${notice.unread ? "bg-primary/5" : "bg-card"}`}
+                  onClick={() => markRead([notice.id])}
+                  className={`flex w-full items-start gap-3 border-b border-border p-4 text-left last:border-b-0 hover:bg-accent ${unread ? "bg-primary/5" : "bg-card"}`}
                 >
                   <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
                     <Icon className="size-5" />
@@ -1184,10 +1361,10 @@ export default function Page() {
                       {notice.description}
                     </span>
                     <span className="mt-2 block text-[10px] text-muted-foreground">
-                      {notice.time}
+                      {ago(notice.createdAt)}
                     </span>
                   </span>
-                  {notice.unread && (
+                  {unread && (
                     <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />
                   )}
                 </button>
@@ -1207,11 +1384,11 @@ export default function Page() {
       <section className="mx-auto max-w-2xl">
         <div className="rounded-2xl border border-border bg-card p-6 text-center shadow-sm sm:p-8">
           <span className="mx-auto grid size-20 place-items-center rounded-3xl bg-primary/10 text-xl font-bold text-primary">
-            MS
+            {initialsOf(me?.fullName)}
           </span>
-          <h2 className="mt-4 text-xl font-bold">Maria Santos</h2>
+          <h2 className="mt-4 text-xl font-bold">{me?.fullName}</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Student · BS Information Technology
+            Student reporter · CHMSU
           </p>
           <span className="mt-3 inline-flex items-center gap-1 rounded-full bg-chart-5/10 px-3 py-1 text-xs font-semibold text-chart-5">
             <CheckCircle2 className="size-3.5" /> Verified account
@@ -1232,11 +1409,16 @@ export default function Page() {
                 onChange={(event) => setPhoneDraft(event.target.value)}
                 className="min-h-11 w-full rounded-lg border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
+              {phoneError && (
+                <p role="alert" className="text-xs text-destructive">
+                  {phoneError}
+                </p>
+              )}
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    setPhoneDraft(phone);
+                    setPhoneError("");
                     setEditingPhone(false);
                   }}
                   className="rounded-lg border border-input px-4 py-2 text-xs font-semibold"
@@ -1245,10 +1427,7 @@ export default function Page() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setPhone(phoneDraft);
-                    setEditingPhone(false);
-                  }}
+                  onClick={savePhone}
                   className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
                 >
                   Save
@@ -1263,7 +1442,7 @@ export default function Page() {
                 </span>
                 <p className="mt-2 flex items-center gap-2 text-sm">
                   <Mail className="size-4 text-muted-foreground" />{" "}
-                  maria.santos@chmsu.edu.ph
+                  {me?.email}
                 </p>
               </div>
               <div>
@@ -1276,6 +1455,7 @@ export default function Page() {
                     type="button"
                     onClick={() => {
                       setPhoneDraft(phone);
+                      setPhoneError("");
                       setEditingPhone(true);
                     }}
                     className="ml-auto text-xs font-semibold text-primary"
@@ -1313,7 +1493,7 @@ export default function Page() {
           </button>
           <button
             type="button"
-            className="flex w-full items-center gap-3 p-4 text-left hover:bg-accent"
+            className="flex w-full items-center gap-3 border-b border-border p-4 text-left hover:bg-accent"
           >
             <Shield className="size-5 text-muted-foreground" />
             <span className="min-w-0 flex-1">
@@ -1323,6 +1503,14 @@ export default function Page() {
               </span>
             </span>
             <ChevronRight className="size-4 text-muted-foreground" />
+          </button>
+          <button
+            type="button"
+            onClick={signOut}
+            className="flex w-full items-center gap-3 p-4 text-left text-destructive hover:bg-destructive/5"
+          >
+            <LogOut className="size-5" />
+            <strong className="text-sm">Sign out</strong>
           </button>
         </div>
         <p className="mt-5 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
@@ -1358,10 +1546,10 @@ export default function Page() {
             </div>
             <div className="flex items-center gap-3">
               <span className="text-xs text-muted-foreground">
-                Maria Santos · Talisay Campus
+                {me?.fullName} · Talisay Campus
               </span>
               <span className="grid size-10 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
-                MS
+                {initialsOf(me?.fullName)}
               </span>
             </div>
           </header>

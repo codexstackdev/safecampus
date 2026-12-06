@@ -43,6 +43,8 @@ export type MeProp = {
   _id: string;
   fullName: string;
   role: "admin" | "reporter" | "security";
+  email?: string;
+  phoneNumber?: string;
 };
 
 export type NotificationProp = {
