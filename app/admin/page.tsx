@@ -54,15 +54,20 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { adminProp, usersProp } from "@/hooks/types";
+import { adminProp, usersProp, IncidentProp, StatsProp } from "@/hooks/types";
 import {
   createCategory,
+  createUser,
   deleteCategory,
   getAdmin,
   getCategories,
+  getIncidents,
+  getResponders,
+  getStats,
   getUsers,
   logoutFunc,
   updateCategory,
+  updateIncident,
   updateUser,
 } from "@/hooks/action";
 import { useTheme } from "next-themes";
@@ -79,6 +84,12 @@ type Incident = {
   date: string;
   status: Status;
   description: string;
+  // extra fields that come from the API
+  _id?: string;
+  createdAt?: string;
+  reporterPhone?: string;
+  assignedTo?: { _id: string; fullName: string } | null;
+  updates?: { message: string; author: string; createdAt: string }[];
 };
 type UserRecord = {
   id: string;
@@ -122,6 +133,32 @@ const toCategory = (c: ApiCategory): Category => ({
   active: c.status === "active",
   ...labelStyle[c.label],
 });
+
+const timeAgo = (iso: string) => {
+  const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins} min ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} hr ago`;
+  return `${Math.floor(hrs / 24)} d ago`;
+};
+
+const formatMs = (ms: number) =>
+  ms ? `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s` : "—";
+
+// keeps the existing `incident.time` usage (table, CSV) working
+const toIncident = (i: IncidentProp): Incident => ({
+  ...i,
+  time: timeAgo(i.createdAt),
+});
+
+const palette = [
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--destructive)",
+  "var(--chart-5)",
+];
 
 const initialIncidents: Incident[] = [
   {
@@ -333,10 +370,12 @@ function PageTitle({ title, subtitle }: { title: string; subtitle: string }) {
 function DataTable({
   incidents,
   onOpen,
+  categories,
   showDate = false,
 }: {
   incidents: Incident[];
   onOpen: (incident: Incident) => void;
+  categories: Category[];
   showDate?: boolean;
 }) {
   return (
@@ -357,13 +396,15 @@ function DataTable({
           </thead>
           <tbody>
             {incidents.map((incident) => {
-              const category = initialCategories.find(
-                (item) => item.name === incident.category,
-              );
+              const category =
+                categories.find((item) => item.name === incident.category) ??
+                initialCategories.find(
+                  (item) => item.name === incident.category,
+                );
               const Icon = category?.icon ?? Siren;
               return (
                 <tr
-                  key={incident.id}
+                  key={incident._id ?? incident.id}
                   className="border-t border-border hover:bg-muted/30"
                 >
                   {showDate && (
@@ -391,7 +432,9 @@ function DataTable({
                     {incident.reporter}
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
-                    {incident.time}
+                    {incident.createdAt
+                      ? timeAgo(incident.createdAt)
+                      : incident.time}
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge status={incident.status} />
@@ -462,8 +505,7 @@ function Modal({
 
 export default function Page() {
   const [page, setPage] = useState<AdminPage>("dashboard");
-  const [incidents, setIncidents] = useState<Incident[]>(initialIncidents);
-  const initialCategories: Omit<Category, "label">[] = [];
+  const [incidents, setIncidents] = useState<Incident[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedIncident, setSelectedIncident] = useState<Incident | null>(
     null,
@@ -498,31 +540,72 @@ export default function Page() {
   });
   const [deleteCategoryId, setDeleteCategoryId] = useState<string | null>(null);
   const [reportType, setReportType] = useState("Incident Summary Report");
-  const [reportStart, setReportStart] = useState("2025-05-01");
-  const [reportEnd, setReportEnd] = useState("2025-05-20");
+  const [reportStart, setReportStart] = useState("");
+  const [reportEnd, setReportEnd] = useState("");
   const [reportCategory, setReportCategory] = useState(
     "All emergency categories",
   );
   const [reportStatus, setReportStatus] = useState("All statuses");
   const [reportGenerated, setReportGenerated] = useState(false);
   const [responseUpdate, setResponseUpdate] = useState("");
-  const [incidentUpdates, setIncidentUpdates] = useState<string[]>([
-    "Report received by Security Center · 10:42 AM",
-    "Incident reviewed and verified · 10:44 AM · R. Ramos",
-  ]);
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [assignedResponder, setAssignedResponder] = useState("Renato Ramos");
-  const [selectedResponder, setSelectedResponder] = useState("Renato Ramos");
+  const [selectedResponder, setSelectedResponder] = useState(""); // user id
   const [users, setUsers] = useState<usersProp[]>([]);
+  const [stats, setStats] = useState<StatsProp | null>(null);
+  const [responders, setResponders] = useState<usersProp[]>([]);
+  const [nowLabel, setNowLabel] = useState("");
   const { theme, setTheme } = useTheme();
   const router = useRouter();
 
+  // one-time loads
   useEffect(() => {
     getAdmin().then((data) => setAdminData(data.data));
     getUsers().then((data) => setUsers(data.data));
     getCategories().then((res) => {
       if (res.success) setCategories(res.data.map(toCategory));
     });
+    getResponders().then((res) => {
+      if (res.success) setResponders(res.data);
+    });
+  }, []);
+
+  // incidents + stats load now and refresh every 15s (real-time feed)
+  useEffect(() => {
+    const refresh = () => {
+      getIncidents().then((res) => {
+        if (!res.success) return;
+        const list: Incident[] = res.data.map(toIncident);
+        setIncidents(list);
+        setSelectedIncident((current) =>
+          current
+            ? (list.find((i) => i._id === current._id) ?? current)
+            : current,
+        );
+      });
+      getStats().then((res) => {
+        if (res.success) setStats(res.data);
+      });
+    };
+    refresh();
+    const timer = setInterval(refresh, 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // header clock (set after mount so server and client markup match)
+  useEffect(() => {
+    const tick = () =>
+      setNowLabel(
+        new Date().toLocaleString("en-PH", {
+          dateStyle: "full",
+          timeStyle: "short",
+        }),
+      );
+    const first = setTimeout(tick, 0);
+    const timer = setInterval(tick, 60000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
   }, []);
 
   const userRows = useMemo(
@@ -596,6 +679,18 @@ export default function Page() {
     [incidents, reportCategory, reportStatus, reportStart, reportEnd],
   );
 
+  const liveCategoryData = (stats?.categories ?? []).map((c, i) => ({
+    ...c,
+    color: palette[i % palette.length],
+  }));
+
+  const reportChartData = Object.entries(
+    reportRows.reduce<Record<string, number>>((acc, incident) => {
+      acc[incident.category] = (acc[incident.category] ?? 0) + 1;
+      return acc;
+    }, {}),
+  ).map(([name, count]) => ({ name, count }));
+
   const notify = (message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(""), 2800);
@@ -603,8 +698,21 @@ export default function Page() {
 
   const saveUser = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!editingUserId) return;
 
+    // add a new user
+    if (!editingUserId) {
+      const password = String(
+        new FormData(e.currentTarget).get("password") ?? "",
+      );
+      const res = await createUser({ ...userForm, password });
+      if (!res.success) return notify(res.message);
+      setUsers((current) => [res.data, ...current]);
+      setUserModal(false);
+      getStats().then((r) => r.success && setStats(r.data));
+      return notify("New user added successfully");
+    }
+
+    // edit an existing user
     const res = await updateUser(editingUserId, userForm);
     if (!res.success) return notify(res.message);
 
@@ -707,29 +815,48 @@ export default function Page() {
     notify("Category deleted");
   };
 
-  const changeIncidentStatus = (status: Status) => {
-    if (!selectedIncident) return;
+  const applyIncident = (raw: IncidentProp) => {
+    const updated = toIncident(raw);
     setIncidents((current) =>
-      current.map((incident) =>
-        incident.id === selectedIncident.id
-          ? { ...incident, status }
-          : incident,
-      ),
+      current.map((i) => (i._id === updated._id ? updated : i)),
     );
-    setSelectedIncident((current) =>
-      current ? { ...current, status } : current,
-    );
+    setSelectedIncident(updated);
+  };
+
+  const changeIncidentStatus = async (status: Status) => {
+    if (!selectedIncident?._id) return;
+    const res = await updateIncident(selectedIncident._id, { status });
+    if (!res.success) return notify(res.message);
+    applyIncident(res.data);
+    getStats().then((r) => r.success && setStats(r.data));
     notify(`Incident marked as ${status}`);
   };
 
-  const addIncidentUpdate = () => {
-    if (!responseUpdate.trim()) return;
-    setIncidentUpdates((current) => [
-      `${responseUpdate.trim()} · Just now`,
-      ...current,
-    ]);
+  const addIncidentUpdate = async () => {
+    if (!selectedIncident?._id || !responseUpdate.trim()) return;
+    const res = await updateIncident(selectedIncident._id, {
+      update: responseUpdate,
+    });
+    if (!res.success) return notify(res.message);
+    applyIncident(res.data);
     setResponseUpdate("");
     notify("Response update added");
+  };
+
+  const openAssignment = () => {
+    setSelectedResponder(selectedIncident?.assignedTo?._id ?? "");
+    setAssignmentOpen(true);
+  };
+
+  const assignResponder = async () => {
+    if (!selectedIncident?._id || !selectedResponder) return;
+    const res = await updateIncident(selectedIncident._id, {
+      assignedTo: selectedResponder,
+    });
+    if (!res.success) return notify(res.message);
+    applyIncident(res.data);
+    setAssignmentOpen(false);
+    notify("Responder assigned successfully");
   };
 
   const downloadCsv = () => {
@@ -795,32 +922,29 @@ export default function Page() {
     const statCards = [
       {
         label: "Registered Users",
-        value:
-          users.length === initialUsers.length
-            ? "2,846"
-            : users.length.toLocaleString(),
-        note: "+8.2%",
+        value: stats?.totalUsers.toLocaleString() ?? "—",
+        note: "All accounts",
         icon: Users,
         color: "bg-primary/10 text-primary",
       },
       {
         label: "Total Incidents",
-        value: "156",
-        note: "+12 this month",
+        value: String(stats?.totalIncidents ?? "—"),
+        note: `+${stats?.incidentsThisMonth ?? 0} this month`,
         icon: Siren,
         color: "bg-destructive/10 text-destructive",
       },
       {
         label: "Avg. Response Time",
-        value: "2m 48s",
-        note: "-18 sec",
+        value: formatMs(stats?.avgResponseMs ?? 0),
+        note: "Time to acknowledge",
         icon: Activity,
         color: "bg-chart-3/10 text-chart-3",
       },
       {
         label: "Resolution Rate",
-        value: "94.8%",
-        note: "+2.4%",
+        value: `${stats?.resolutionRate ?? 0}%`,
+        note: "Resolved incidents",
         icon: CheckCircle2,
         color: "bg-chart-5/10 text-chart-5",
       },
@@ -833,7 +957,7 @@ export default function Page() {
             Overview
           </div>
           <p className="flex items-center gap-2 text-xs text-muted-foreground">
-            <CalendarDays className="size-4" /> Tuesday, May 20, 2025 · 10:52 AM
+            <CalendarDays className="size-4" /> {nowLabel}
           </p>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -877,7 +1001,7 @@ export default function Page() {
             <div className="h-62.5 w-full px-2 pb-3 pt-5 sm:px-4">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
-                  data={monthlyChartData}
+                  data={stats?.monthly ?? []}
                   margin={{ top: 8, right: 8, bottom: 0, left: -22 }}
                 >
                   <CartesianGrid stroke="var(--border)" vertical={false} />
@@ -917,7 +1041,7 @@ export default function Page() {
             <div className="border-b border-border px-4 py-4">
               <h3 className="text-sm font-bold">Incidents by category</h3>
               <p className="mt-1 text-[10px] text-muted-foreground">
-                Distribution this month
+                Distribution of all incidents
               </p>
             </div>
             <div className="flex flex-col items-center gap-5 p-5 sm:flex-row sm:justify-center">
@@ -925,7 +1049,7 @@ export default function Page() {
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={categoryChartData}
+                      data={liveCategoryData}
                       dataKey="value"
                       nameKey="name"
                       innerRadius={48}
@@ -933,7 +1057,7 @@ export default function Page() {
                       paddingAngle={2}
                       stroke="var(--card)"
                     >
-                      {categoryChartData.map((item) => (
+                      {liveCategoryData.map((item) => (
                         <Cell key={item.name} fill={item.color} />
                       ))}
                     </Pie>
@@ -948,14 +1072,16 @@ export default function Page() {
                   </PieChart>
                 </ResponsiveContainer>
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                  <strong className="text-2xl">48</strong>
+                  <strong className="text-2xl">
+                    {stats?.totalIncidents ?? 0}
+                  </strong>
                   <span className="text-[10px] text-muted-foreground">
                     Total
                   </span>
                 </div>
               </div>
               <div className="grid w-full grid-cols-2 gap-x-4 gap-y-2 sm:w-auto sm:grid-cols-1">
-                {categoryChartData.map((item) => (
+                {liveCategoryData.map((item) => (
                   <div
                     key={item.name}
                     className="flex items-center gap-2 text-[10px]"
@@ -970,6 +1096,11 @@ export default function Page() {
                     <strong>{item.share}</strong>
                   </div>
                 ))}
+                {liveCategoryData.length === 0 && (
+                  <p className="text-[10px] text-muted-foreground">
+                    No incidents yet.
+                  </p>
+                )}
               </div>
             </div>
           </section>
@@ -990,6 +1121,7 @@ export default function Page() {
         <DataTable
           incidents={incidents.slice(0, 4)}
           onOpen={setSelectedIncident}
+          categories={categories}
         />
       </div>
     );
@@ -1000,7 +1132,7 @@ export default function Page() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <PageTitle
           title="All users"
-          subtitle={`${users.length === initialUsers.length ? "2,846" : users.length} registered accounts`}
+          subtitle={`${users.length} registered accounts`}
         />
         <button
           type="button"
@@ -1200,15 +1332,7 @@ export default function Page() {
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setUsers((current) =>
-                    current.map((entry) =>
-                      entry._id === user._id
-                        ? { ...entry, active: !entry.status }
-                        : entry,
-                    ),
-                  )
-                }
+                onClick={() => toggleUserStatus(user)}
                 className="rounded-lg border border-border px-3 py-2 text-xs font-semibold"
               >
                 {user.status ? "Deactivate" : "Activate"}
@@ -1273,8 +1397,8 @@ export default function Page() {
                   </button>
                 </span>
               </div>
-              <p className="mt-4 text-[10px] font-semibold text-muted-foreground">
-                {category.id}
+              <p className="mt-4 text-[10px] font-semibold uppercase text-muted-foreground">
+                {category.label}
               </p>
               <h3 className="mt-1 text-sm font-bold">{category.name}</h3>
               <p className="mt-2 min-h-10 text-xs leading-5 text-muted-foreground">
@@ -1308,7 +1432,7 @@ export default function Page() {
     <div className="space-y-5">
       <PageTitle
         title="All incidents"
-        subtitle={`${historyRows.length} incidents shown · 156 incidents recorded in 2025`}
+        subtitle={`${historyRows.length} incidents shown · ${incidents.length} recorded`}
       />
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-5">
         <label className="flex min-h-10 items-center gap-2 rounded-lg border border-input bg-card px-3 text-muted-foreground sm:col-span-2 xl:col-span-1">
@@ -1379,6 +1503,7 @@ export default function Page() {
       <DataTable
         incidents={historyRows}
         onOpen={setSelectedIncident}
+        categories={categories}
         showDate
       />
     </div>
@@ -1539,7 +1664,7 @@ export default function Page() {
               <div className="mt-4 h-57.5 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
-                    data={reportPreviewChartData}
+                    data={reportChartData}
                     layout="vertical"
                     margin={{ top: 4, right: 16, bottom: 4, left: 8 }}
                   >
@@ -1574,18 +1699,10 @@ export default function Page() {
                       radius={[0, 5, 5, 0]}
                       maxBarSize={22}
                     >
-                      {reportPreviewChartData.map((item, index) => (
+                      {reportChartData.map((item, index) => (
                         <Cell
                           key={item.name}
-                          fill={
-                            [
-                              "var(--chart-1)",
-                              "var(--chart-2)",
-                              "var(--chart-3)",
-                              "var(--destructive)",
-                              "var(--chart-5)",
-                            ][index]
-                          }
+                          fill={palette[index % palette.length]}
                         />
                       ))}
                     </Bar>
@@ -1785,7 +1902,7 @@ export default function Page() {
                 onChange={(event) =>
                   setUserForm((current) => ({
                     ...current,
-                    name: event.target.value,
+                    fullName: event.target.value,
                   }))
                 }
                 placeholder="Enter full name"
@@ -1847,7 +1964,7 @@ export default function Page() {
                 onChange={(event) =>
                   setUserForm((current) => ({
                     ...current,
-                    phone: event.target.value,
+                    phoneNumber: event.target.value,
                   }))
                 }
                 placeholder="+63 9XX XXX XXXX"
@@ -2030,7 +2147,10 @@ export default function Page() {
                     {selectedIncident.category}
                   </h3>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    Reported {selectedIncident.time}
+                    Reported{" "}
+                    {selectedIncident.createdAt
+                      ? timeAgo(selectedIncident.createdAt)
+                      : selectedIncident.time}
                   </p>
                 </div>
               </div>
@@ -2080,16 +2200,18 @@ export default function Page() {
                     {selectedIncident.reporter}
                   </strong>
                   <span className="text-[10px] text-muted-foreground">
-                    Student · CHMSU
+                    {selectedIncident.reporterPhone || "No contact number"}
                   </span>
                 </span>
-                <a
-                  href="tel:+639175550182"
-                  aria-label="Call reporter"
-                  className="grid size-9 place-items-center rounded-lg border border-border bg-card text-primary"
-                >
-                  <Phone className="size-4" />
-                </a>
+                {selectedIncident.reporterPhone && (
+                  <a
+                    href={`tel:${selectedIncident.reporterPhone}`}
+                    aria-label="Call reporter"
+                    className="grid size-9 place-items-center rounded-lg border border-border bg-card text-primary"
+                  >
+                    <Phone className="size-4" />
+                  </a>
+                )}
               </section>
               <section>
                 <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
@@ -2110,9 +2232,15 @@ export default function Page() {
                   )}
                 </div>
               </section>
+              <p className="text-xs text-muted-foreground">
+                Assigned responder:{" "}
+                <strong className="text-foreground">
+                  {selectedIncident.assignedTo?.fullName ?? "Not assigned"}
+                </strong>
+              </p>
               <button
                 type="button"
-                onClick={() => setAssignmentOpen(true)}
+                onClick={openAssignment}
                 className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-primary/20 bg-primary/5 text-sm font-semibold text-primary"
               >
                 <UserPlus className="size-4" /> Assign Responder
@@ -2123,16 +2251,17 @@ export default function Page() {
                     Response updates
                   </span>
                   <span className="text-[10px] text-muted-foreground">
-                    {incidentUpdates.length} updates
+                    {selectedIncident.updates?.length ?? 0} updates
                   </span>
                 </div>
                 <div className="mt-3 space-y-3">
-                  {incidentUpdates.map((update, index) => (
+                  {(selectedIncident.updates ?? []).map((update, index) => (
                     <p
-                      key={`${update}-${index}`}
+                      key={`${update.createdAt}-${index}`}
                       className="border-l-2 border-primary pl-3 text-xs leading-5"
                     >
-                      {update}
+                      {update.message} · {update.author} ·{" "}
+                      {timeAgo(update.createdAt)}
                     </p>
                   ))}
                 </div>
@@ -2170,36 +2299,42 @@ export default function Page() {
             Select an available responder for {selectedIncident?.id}.
           </p>
           <div className="space-y-2">
-            {[
-              ["Renato Ramos", "Unit 2 · 0.4 km away"],
-              ["Carlo Diaz", "Unit 1 · 0.8 km away"],
-              ["Jose Martinez", "Unit 4 · 1.2 km away"],
-            ].map(([name, detail]) => (
-              <label
-                key={name}
-                className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 ${selectedResponder === name ? "border-primary bg-primary/5" : "border-border"}`}
-              >
-                <input
-                  type="radio"
-                  name="responder"
-                  checked={selectedResponder === name}
-                  onChange={() => setSelectedResponder(name)}
-                  className="accent-primary"
-                />
-                <span className="grid size-9 place-items-center rounded-lg bg-primary/10 text-[10px] font-bold text-primary">
-                  {name
-                    .split(" ")
-                    .map((part) => part[0])
-                    .join("")}
-                </span>
-                <span>
-                  <strong className="block text-sm">{name}</strong>
-                  <span className="mt-1 block text-[10px] text-muted-foreground">
-                    Available · {detail}
+            {responders
+              .filter((responder) => responder.status)
+              .map((responder) => (
+                <label
+                  key={responder._id}
+                  className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 ${selectedResponder === responder._id ? "border-primary bg-primary/5" : "border-border"}`}
+                >
+                  <input
+                    type="radio"
+                    name="responder"
+                    checked={selectedResponder === responder._id}
+                    onChange={() => setSelectedResponder(responder._id)}
+                    className="accent-primary"
+                  />
+                  <span className="grid size-9 place-items-center rounded-lg bg-primary/10 text-[10px] font-bold text-primary">
+                    {responder.fullName
+                      .split(" ")
+                      .map((part) => part[0])
+                      .join("")
+                      .slice(0, 2)}
                   </span>
-                </span>
-              </label>
-            ))}
+                  <span>
+                    <strong className="block text-sm">
+                      {responder.fullName}
+                    </strong>
+                    <span className="mt-1 block text-[10px] text-muted-foreground">
+                      Security · {responder.phoneNumber}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            {responders.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                No security users yet.
+              </p>
+            )}
           </div>
           <div className="mt-5 flex justify-end gap-2 border-t border-border pt-4">
             <button
@@ -2211,18 +2346,16 @@ export default function Page() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setAssignedResponder(selectedResponder);
-                setAssignmentOpen(false);
-                notify(`${selectedResponder} assigned successfully`);
-              }}
-              className="min-h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground"
+              onClick={assignResponder}
+              disabled={!selectedResponder}
+              className="min-h-10 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50"
             >
               Assign Responder
             </button>
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
-            Currently assigned: {assignedResponder}
+            Currently assigned:{" "}
+            {selectedIncident?.assignedTo?.fullName ?? "None"}
           </p>
         </Modal>
       )}

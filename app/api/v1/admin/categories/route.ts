@@ -1,28 +1,11 @@
-import { connectDB } from "@/lib/connect";
-import { NextRequest, NextResponse } from "next/server";
-import { jwtVerify } from "jose";
-import { isValidObjectId } from "mongoose";
 import categoryModel from "@/models/categoriesSchema";
-
-const secret = new TextEncoder().encode(process.env.SECRET_KEY);
+import { connectDB } from "@/lib/connect";
+import { getSession, fail, serverError } from "@/lib/auth";
+import { NextRequest, NextResponse } from "next/server";
+import { isValidObjectId } from "mongoose";
 
 const LABELS = ["concern", "accident", "disaster"];
 const STATUSES = ["active", "inactive"];
-
-async function verifyAdmin(req: NextRequest) {
-  const token = req.cookies.get("tkn")?.value;
-  if (!token) return null;
-  try {
-    const { payload } = await jwtVerify(token, secret);
-    if (payload.role !== "admin") return null;
-    return { id: payload.user as string };
-  } catch {
-    return null;
-  }
-}
-
-const fail = (message: string, status = 400) =>
-  NextResponse.json({ success: false, message }, { status });
 
 function normalizeStatus(value: unknown) {
   if (typeof value === "boolean") return value ? "active" : "inactive";
@@ -30,25 +13,33 @@ function normalizeStatus(value: unknown) {
   return null;
 }
 
+
 export async function GET(req: NextRequest) {
   try {
-    if (!(await verifyAdmin(req))) return fail("Unauthorized", 401);
+    const session = await getSession(req);
+    if (!session) return fail("Unauthorized", 401);
+
     await connectDB();
-    const categories = await categoryModel.find().sort({ createdAt: -1 }).lean();
+    const filter = session.role === "admin" ? {} : { status: "active" };
+    const categories = await categoryModel
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .lean();
+
     return NextResponse.json(
       { success: true, count: categories.length, data: categories },
       { status: 200 },
     );
   } catch (error) {
-    const err = error instanceof Error ? error.message : "Server Unreachable";
-    return fail(err, 500);
+    return serverError(error);
   }
 }
 
+
 export async function POST(req: NextRequest) {
   try {
-    const admin = await verifyAdmin(req);
-    if (!admin) return fail("Unauthorized", 401);
+    const session = await getSession(req);
+    if (!session || session.role !== "admin") return fail("Unauthorized", 401);
 
     const { categoryName, description, label, status } = await req.json();
 
@@ -66,8 +57,9 @@ export async function POST(req: NextRequest) {
 
     await connectDB();
 
+    const escaped = categoryName.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const exists = await categoryModel.findOne({
-      categoryName: { $regex: `^${categoryName.trim()}$`, $options: "i" },
+      categoryName: { $regex: `^${escaped}$`, $options: "i" },
     });
     if (exists) return fail("Category already exists");
 
@@ -76,7 +68,7 @@ export async function POST(req: NextRequest) {
       description: description.trim(),
       label,
       status: dbStatus,
-      createdBy: admin.id,
+      createdBy: session.id,
     });
 
     return NextResponse.json(
@@ -84,14 +76,14 @@ export async function POST(req: NextRequest) {
       { status: 201 },
     );
   } catch (error) {
-    const err = error instanceof Error ? error.message : "Server Unreachable";
-    return fail(err, 500);
+    return serverError(error);
   }
 }
 
 export async function PATCH(req: NextRequest) {
   try {
-    if (!(await verifyAdmin(req))) return fail("Unauthorized", 401);
+    const session = await getSession(req);
+    if (!session || session.role !== "admin") return fail("Unauthorized", 401);
 
     const body = await req.json();
     const { id } = body;
@@ -124,9 +116,10 @@ export async function PATCH(req: NextRequest) {
     await connectDB();
 
     if (updates.categoryName) {
+      const escaped = updates.categoryName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const duplicate = await categoryModel.findOne({
         _id: { $ne: id },
-        categoryName: { $regex: `^${updates.categoryName}$`, $options: "i" },
+        categoryName: { $regex: `^${escaped}$`, $options: "i" },
       });
       if (duplicate) return fail("Another category already uses that name");
     }
@@ -143,14 +136,14 @@ export async function PATCH(req: NextRequest) {
       { status: 200 },
     );
   } catch (error) {
-    const err = error instanceof Error ? error.message : "Server Unreachable";
-    return fail(err, 500);
+    return serverError(error);
   }
 }
 
 export async function DELETE(req: NextRequest) {
   try {
-    if (!(await verifyAdmin(req))) return fail("Unauthorized", 401);
+    const session = await getSession(req);
+    if (!session || session.role !== "admin") return fail("Unauthorized", 401);
 
     const id = req.nextUrl.searchParams.get("id");
     if (!id || !isValidObjectId(id)) return fail("Invalid category id");
@@ -164,7 +157,6 @@ export async function DELETE(req: NextRequest) {
       { status: 200 },
     );
   } catch (error) {
-    const err = error instanceof Error ? error.message : "Server Unreachable";
-    return fail(err, 500);
+    return serverError(error);
   }
 }

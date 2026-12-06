@@ -6,6 +6,22 @@ const headers = {
   "Content-Type": "application/json",
 };
 
+// one helper for every call: returns the API json, or { success: false, message }
+async function request(url: string, method: string, body?: unknown) {
+  try {
+    const req = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await req.json();
+    if (!data.success) return { success: false, message: data.message };
+    return data;
+  } catch (error) {
+    return { success: false, message: handleError(error) };
+  }
+}
+
 //auth
 export async function registerFunc(
   fullName: string,
@@ -15,79 +31,45 @@ export async function registerFunc(
 ) {
   try {
     const req = await fetch("/api/v1/auth/register", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({fullName, email, password, phoneNumber})
+      method: "POST",
+      headers,
+      body: JSON.stringify({ fullName, email, password, phoneNumber }),
     });
     const data = await req.json();
-    if(!data.success) return { success: false, message: data.message};
+    if (!data.success) return { success: false, message: data.message };
     return data;
   } catch (error) {
     return { success: false, message: handleError(error) };
   }
 }
 
-export async function loginFunc(
-  email: string,
-  password: string,
-) {
+export async function loginFunc(email: string, password: string) {
   try {
     const req = await fetch("/api/v1/auth/login", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({email, password})
+      method: "POST",
+      headers,
+      body: JSON.stringify({ email, password }),
     });
     const data = await req.json();
-    if(!data.success) return { success: false, message: data.message};
+    if (!data.success) return { success: false, message: data.message };
     return data;
   } catch (error) {
     return { success: false, message: handleError(error) };
   }
 }
-export async function logoutFunc() {
-  try {
-    const req = await fetch("/api/v1/auth/logout", {
-        method: "POST",
-        headers,
-    });
-    const data = await req.json();
-    if(!data.success) return { success: false, message: data.message};
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
+
+export const logoutFunc = () => request("/api/v1/auth/logout", "POST");
 //end of auth
 
 //admin
-export async function getAdmin() {
-  try {
-    const req = await fetch("/api/v1/admin?type=me", {
-        method: "GET",
-        headers,
-    });
-    const data = await req.json();
-    if(!data.success) return { success: false, message: data.message};
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
+export const getAdmin = () => request("/api/v1/admin?type=me", "GET");
 
-export async function getUsers() {
-  try {
-    const req = await fetch("/api/v1/admin?type=users", {
-        method: "GET",
-        headers,
-    });
-    const data = await req.json();
-    if(!data.success) return { success: false, message: data.message};
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
-export async function updateUser(
+export const getUsers = () => request("/api/v1/admin?type=users", "GET");
+
+export const getResponders = () =>
+  request("/api/v1/admin?type=users&role=Security", "GET");
+
+export const updateUser = (
   id: string,
   updates: {
     fullName?: string;
@@ -96,55 +78,30 @@ export async function updateUser(
     phoneNumber?: string | number;
     status?: boolean;
   },
-) {
-  try {
-    const req = await fetch("/api/v1/admin", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ id, ...updates }),
-    });
-    const data = await req.json();
-    if (!data.success) return { success: false, message: data.message };
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
+) => request("/api/v1/admin", "POST", { id, ...updates });
+
+export const createUser = (p: {
+  fullName: string;
+  email: string;
+  password: string;
+  role: string;
+  phoneNumber: string;
+}) => request("/api/v1/admin/users", "POST", p);
+
+export const getStats = () => request("/api/v1/admin/stats", "GET");
 //end of admin
 
-//category
-export async function getCategories() {
-  try {
-    const req = await fetch("/api/v1/admin/categories", { method: "GET", headers });
-    const data = await req.json();
-    if (!data.success) return { success: false, message: data.message };
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
+//categories
+export const getCategories = () => request("/api/v1/admin/categories", "GET");
 
-export async function createCategory(category: {
+export const createCategory = (category: {
   categoryName: string;
   description: string;
   label: "concern" | "accident" | "disaster";
   status?: "active" | "inactive" | boolean;
-}) {
-  try {
-    const req = await fetch("/api/v1/admin/categories", {
-      method: "POST",
-      headers,
-      body: JSON.stringify(category),
-    });
-    const data = await req.json();
-    if (!data.success) return { success: false, message: data.message };
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
+}) => request("/api/v1/admin/categories", "POST", category);
 
-export async function updateCategory(
+export const updateCategory = (
   id: string,
   updates: {
     categoryName?: string;
@@ -152,32 +109,37 @@ export async function updateCategory(
     label?: "concern" | "accident" | "disaster";
     status?: "active" | "inactive" | boolean;
   },
-) {
-  try {
-    const req = await fetch("/api/v1/admin/categories", {
-      method: "PATCH",
-      headers,
-      body: JSON.stringify({ id, ...updates }),
-    });
-    const data = await req.json();
-    if (!data.success) return { success: false, message: data.message };
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
+) => request("/api/v1/admin/categories", "PATCH", { id, ...updates });
 
-export async function deleteCategory(id: string) {
-  try {
-    const req = await fetch(`/api/v1/admin/categories?id=${id}`, {
-      method: "DELETE",
-      headers,
-    });
-    const data = await req.json();
-    if (!data.success) return { success: false, message: data.message };
-    return data;
-  } catch (error) {
-    return { success: false, message: handleError(error) };
-  }
-}
-//end of category
+export const deleteCategory = (id: string) =>
+  request(`/api/v1/admin/categories?id=${id}`, "DELETE");
+//end of categories
+
+//incidents
+export const getIncidents = () => request("/api/v1/incidents", "GET");
+
+export const createIncident = (p: {
+  categoryId: string;
+  location: string;
+  description: string;
+}) => request("/api/v1/incidents", "POST", p);
+
+export const updateIncident = (
+  id: string,
+  changes: { status?: string; assignedTo?: string | null; update?: string },
+) => request("/api/v1/incidents", "PATCH", { id, ...changes });
+//end of incidents
+
+export const getMe = () => request("/api/v1/me", "GET");
+
+export const getNotifications = () => request("/api/v1/notifications", "GET");
+
+export const sendNotification = (p: {
+  title: string;
+  message: string;
+  type: string;
+  priority: string;
+  audience: string[];
+  status?: "draft" | "sent";
+}) => request("/api/v1/notifications", "POST", p);
+//end of notifications
