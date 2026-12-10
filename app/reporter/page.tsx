@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { IncidentProp, MeProp, NotificationProp } from "@/hooks/types";
+import { CAMPUS_BUILDINGS, buildingById } from "@/lib/campus";
 import {
   createIncident,
   getCategories,
@@ -256,7 +257,7 @@ export default function Page() {
   const [activeReportId, setActiveReportId] = useState("");
   const [step, setStep] = useState(1);
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
-  const [building, setBuilding] = useState("");
+  const [buildingId, setBuildingId] = useState<number | null>(null);
   const [landmark, setLandmark] = useState("");
   const [locationMessage, setLocationMessage] = useState("");
   const [description, setDescription] = useState("");
@@ -332,6 +333,8 @@ export default function Page() {
     (category) => category._id === selectedCategoryId,
   );
   const phone = formatPhone(me?.phoneNumber);
+  const buildingName = buildingId ? (buildingById(buildingId)?.name ?? "") : "";
+  const locationText = [buildingName, landmark].filter(Boolean).join(", ");
 
   const pageTitles: Record<View, string> = {
     home: "",
@@ -395,7 +398,7 @@ export default function Page() {
   const startReport = (categoryId = "") => {
     setSelectedCategoryId(categoryId);
     setStep(categoryId ? 2 : 1);
-    setBuilding("");
+    setBuildingId(null);
     setLandmark("");
     setDescription("");
     setPhotoName("");
@@ -415,11 +418,12 @@ export default function Page() {
     }
     navigator.geolocation.getCurrentPosition(
       ({ coords }) => {
-        setBuilding("Current location");
         setLandmark(
           `${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)}`,
         );
-        setLocationMessage("Your current coordinates have been added.");
+        setLocationMessage(
+          "Coordinates added to the landmark field. Now choose the nearest building.",
+        );
       },
       () =>
         setLocationMessage(
@@ -441,8 +445,9 @@ export default function Page() {
     setSubmitError("");
     const res = await createIncident({
       categoryId: selectedCategoryId,
-      location: [building, landmark].filter(Boolean).join(", "),
+      location: locationText,
       description,
+      buildingId: buildingId ?? undefined,
     });
     setSubmitting(false);
     if (!res.success) return setSubmitError(res.message);
@@ -917,13 +922,25 @@ export default function Page() {
                     Building / area
                     <div className="flex min-h-11 items-center gap-2 rounded-lg border border-input bg-background px-3 text-muted-foreground">
                       <Building2 className="size-4 shrink-0" />
-                      <input
+                      <select
                         required
-                        value={building}
-                        placeholder="e.g. Science Building"
-                        onChange={(event) => setBuilding(event.target.value)}
-                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
-                      />
+                        value={buildingId ?? ""}
+                        onChange={(event) =>
+                          setBuildingId(
+                            event.target.value
+                              ? Number(event.target.value)
+                              : null,
+                          )
+                        }
+                        className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
+                      >
+                        <option value="">Select the nearest building</option>
+                        {CAMPUS_BUILDINGS.map((building) => (
+                          <option key={building.id} value={building.id}>
+                            {building.id}. {building.name}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </label>
                   <label className="space-y-2 text-sm font-medium">
@@ -1022,11 +1039,7 @@ export default function Page() {
                       selectedCategory?.categoryName ?? "Not selected",
                       1,
                     ],
-                    [
-                      "Location",
-                      [building, landmark].filter(Boolean).join(", "),
-                      2,
-                    ],
+                    ["Location", locationText, 2],
                     ["Description", description, 3],
                   ].map(([label, value, target]) => (
                     <div key={String(label)} className="relative p-4 pr-16">

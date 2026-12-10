@@ -9,12 +9,12 @@ export type usersProp = {
   email: string;
   role: string;
   phoneNumber: number;
-  status: boolean;
+  status: boolean; 
 };
 
 export type IncidentProp = {
   _id: string;
-  id: string;
+  id: string; 
   category: string;
   categoryId: string | null;
   location: string;
@@ -25,7 +25,8 @@ export type IncidentProp = {
   assignedTo: { _id: string; fullName: string } | null;
   createdAt: string;
   resolvedAt?: string | null;
-  date: string;
+  buildingId?: number | null;
+  date: string; 
   updates: { message: string; author: string; createdAt: string }[];
 };
 

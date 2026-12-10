@@ -19,6 +19,7 @@ const incidentSchema = new mongoose.Schema(
       required: true,
     },
     location: { type: String, required: true, trim: true },
+    buildingId: { type: Number, min: 1, max: 45 },
     description: { type: String, required: true, trim: true },
     reporter: {
       type: mongoose.Schema.Types.ObjectId,

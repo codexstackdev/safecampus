@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { IncidentProp, MeProp, NotificationProp } from "@/hooks/types";
 import {
   getIncidents,
@@ -37,6 +38,16 @@ import {
   sendNotification,
   updateIncident,
 } from "@/hooks/action";
+import { buildingById } from "@/lib/campus";
+
+const CampusMap3D = dynamic(() => import("@/app/components/CampusMap3D"), {
+  ssr: false,
+  loading: () => (
+    <div className="grid h-full place-items-center text-xs text-muted-foreground">
+      Loading campus map…
+    </div>
+  ),
+});
 
 type SecurityTab = "dashboard" | "assignments" | "announcement";
 type IncidentStatus = "Reported" | "Acknowledged" | "Responding" | "Resolved";
@@ -53,13 +64,6 @@ const statusStyles: Record<IncidentStatus, string> = {
   Acknowledged: "bg-chart-3/10 text-chart-3",
   Responding: "bg-primary/10 text-primary",
   Resolved: "bg-chart-5/10 text-chart-5",
-};
-
-const markerColors: Record<IncidentStatus, string> = {
-  Reported: "bg-destructive text-destructive-foreground",
-  Acknowledged: "bg-chart-3 text-white",
-  Responding: "bg-primary text-primary-foreground",
-  Resolved: "bg-chart-5 text-white",
 };
 
 const timeAgoFrom = (iso: string, now: number) => {
@@ -83,14 +87,6 @@ const categoryIcon = (category: string) =>
       : category.includes("Security")
         ? Shield
         : AlertTriangle;
-
-// the incident model has no coordinates yet, so markers get a stable spot from the id
-const hash = (value: string) =>
-  [...value].reduce((acc, char) => (acc * 31 + char.charCodeAt(0)) >>> 0, 7);
-const markerPosition = (id: string) => ({
-  left: `${12 + (hash(id) % 76)}%`,
-  top: `${20 + (hash(`${id}y`) % 60)}%`,
-});
 
 function StatusBadge({ status }: { status: IncidentStatus }) {
   const dotStyles: Record<IncidentStatus, string> = {
@@ -131,6 +127,10 @@ export default function SecurityPage() {
   const [toast, setToast] = useState("");
   const [search, setSearch] = useState("");
   const [responseUpdate, setResponseUpdate] = useState("");
+  const [selectedBuildingId, setSelectedBuildingId] = useState<number | null>(
+    null,
+  );
+  const [mapResetKey, setMapResetKey] = useState(0);
   const [sending, setSending] = useState(false);
   const [notificationTitle, setNotificationTitle] = useState(
     "Heavy Rainfall Advisory",
@@ -396,47 +396,83 @@ export default function SecurityPage() {
               </div>
               <button
                 type="button"
-                onClick={() => notify("Map recentered")}
+                onClick={() => {
+                  setMapResetKey((key) => key + 1);
+                  setSelectedBuildingId(null);
+                }}
                 className="inline-flex h-9 items-center gap-2 rounded-lg border border-input bg-background px-3 text-xs font-semibold hover:bg-accent"
               >
                 <MapPin className="size-4" /> Recenter
               </button>
             </div>
-            <div className="relative m-3 min-h-67.5 overflow-hidden rounded-lg border border-border bg-muted/40 p-4 sm:m-4 sm:min-h-80">
-              <div className="absolute inset-0 opacity-70 bg-[linear-gradient(to_right,hsl(var(--border))_1px,transparent_1px),linear-gradient(to_bottom,hsl(var(--border))_1px,transparent_1px)]" />
-              <div className="absolute left-[8%] top-[14%] rounded-xl border border-border bg-card/90 px-3 py-2 text-[10px] font-semibold shadow-sm">
-                Science Building
-              </div>
-              <div className="absolute left-[58%] top-[12%] rounded-xl border border-border bg-card/90 px-3 py-2 text-[10px] font-semibold shadow-sm">
-                Gymnasium
-              </div>
-              <div className="absolute left-[14%] top-[58%] rounded-xl border border-border bg-card/90 px-3 py-2 text-[10px] font-semibold shadow-sm">
-                Library
-              </div>
-              <div className="absolute left-[62%] top-[62%] rounded-xl border border-border bg-card/90 px-3 py-2 text-[10px] font-semibold shadow-sm">
-                Admin Building
-              </div>
-              {activeIncidents.map((incident) => {
-                const Icon = categoryIcon(incident.category);
-                return (
-                  <button
-                    type="button"
-                    key={incident._id}
-                    aria-label={`${incident.category} at ${incident.location}`}
-                    onClick={() => setSelectedIncident(incident)}
-                    style={markerPosition(incident._id)}
-                    className={`absolute z-10 grid size-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full shadow-lg ring-4 ring-background ${markerColors[incident.status]}`}
-                  >
-                    <Icon className="size-4" />
-                  </button>
-                );
-              })}
-              {activeIncidents.length === 0 && (
-                <p className="absolute inset-x-0 top-1/2 z-10 -translate-y-1/2 text-center text-xs text-muted-foreground">
-                  No active incidents right now.
-                </p>
+            <div className="relative m-3 h-105 overflow-hidden rounded-lg border border-border sm:m-4 sm:h-125">
+              <CampusMap3D
+                incidents={activeIncidents}
+                selectedIncidentId={selectedIncident?._id}
+                selectedBuildingId={selectedBuildingId}
+                resetKey={mapResetKey}
+                onSelectIncident={(id) => {
+                  const found = incidents.find((i) => i._id === id);
+                  if (found) setSelectedIncident(found);
+                }}
+                onSelectBuilding={setSelectedBuildingId}
+              />
+              {selectedBuildingId && buildingById(selectedBuildingId) && (
+                <div className="absolute left-3 top-3 z-20 w-64 max-w-[calc(100%-1.5rem)] rounded-xl border border-border bg-card/95 p-3 shadow-lg backdrop-blur">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-semibold text-muted-foreground">
+                        Building {selectedBuildingId}
+                      </span>
+                      <strong className="mt-0.5 block text-xs leading-4">
+                        {buildingById(selectedBuildingId)?.name}
+                      </strong>
+                      <span className="mt-1 block text-[10px] text-muted-foreground">
+                        {buildingById(selectedBuildingId)?.function}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Close building details"
+                      onClick={() => setSelectedBuildingId(null)}
+                      className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-accent"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                  <div className="mt-3 space-y-1.5 border-t border-border pt-2">
+                    {activeIncidents
+                      .filter((i) => i.buildingId === selectedBuildingId)
+                      .map((i) => (
+                        <button
+                          type="button"
+                          key={i._id}
+                          onClick={() => setSelectedIncident(i)}
+                          className="flex w-full items-center justify-between gap-2 rounded-lg bg-muted/60 px-2 py-1.5 text-left text-[10px] hover:bg-accent"
+                        >
+                          <span className="min-w-0 truncate font-semibold">
+                            {i.category}
+                          </span>
+                          <StatusBadge status={i.status} />
+                        </button>
+                      ))}
+                    {activeIncidents.filter(
+                      (i) => i.buildingId === selectedBuildingId,
+                    ).length === 0 && (
+                      <p className="text-[10px] text-muted-foreground">
+                        No active incidents here.
+                      </p>
+                    )}
+                  </div>
+                </div>
               )}
-              <div className="absolute bottom-3 left-3 flex flex-wrap gap-3 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] shadow-sm">
+              {activeIncidents.some((i) => !i.buildingId) && (
+                <span className="absolute right-3 top-3 z-20 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[10px] text-muted-foreground shadow-sm">
+                  {activeIncidents.filter((i) => !i.buildingId).length} incident(s)
+                  without a building aren&apos;t pinned
+                </span>
+              )}
+              <div className="absolute bottom-3 left-3 z-20 flex flex-wrap gap-3 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] shadow-sm">
                 <span className="flex items-center gap-1.5">
                   <i className="size-2 rounded-full bg-destructive" /> Reported
                 </span>
@@ -447,6 +483,9 @@ export default function SecurityPage() {
                   <i className="size-2 rounded-full bg-primary" /> Responding
                 </span>
               </div>
+              <span className="pointer-events-none absolute bottom-3 right-3 z-20 hidden rounded-md bg-card/90 px-2 py-1 text-[10px] text-muted-foreground sm:block">
+                Drag to rotate · scroll to zoom · right-drag to pan
+              </span>
             </div>
           </section>
 

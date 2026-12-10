@@ -5,12 +5,13 @@ import { getSession, fail, serverError } from "@/lib/auth";
 import incidentModel from "@/models/incidentSchema";
 import categoryModel from "@/models/categoriesSchema";
 import userModel from "@/models/userSchema";
+import { CAMPUS_BUILDINGS } from "@/lib/campus";
 
 const STATUSES = ["reported", "acknowledged", "responding", "resolved"];
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const manilaDate = (d: Date) =>
-  d.toLocaleDateString("en-CA", { timeZone: "Asia/Manila" }); // YYYY-MM-DD
+  d.toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
 
 const populate = [
   { path: "category", select: "categoryName" },
@@ -27,6 +28,7 @@ type Row = {
   status: string;
   createdAt: Date;
   resolvedAt?: Date | null;
+  buildingId?: number | null;
   category?: { _id: unknown; categoryName: string } | null;
   reporter?: { _id: unknown; fullName: string; phoneNumber?: unknown } | null;
   assignedTo?: { _id: unknown; fullName: string } | null;
@@ -36,7 +38,6 @@ type Row = {
     author?: { fullName: string } | null;
   }[];
 };
-
 
 function serialize(i: Row) {
   return {
@@ -54,6 +55,7 @@ function serialize(i: Row) {
       : null,
     createdAt: i.createdAt.toISOString(),
     resolvedAt: i.resolvedAt ? i.resolvedAt.toISOString() : null,
+    buildingId: i.buildingId ?? null,
     date: manilaDate(i.createdAt),
     updates: (i.updates ?? [])
       .map((u) => ({
@@ -61,11 +63,12 @@ function serialize(i: Row) {
         author: u.author?.fullName ?? "System",
         createdAt: u.createdAt.toISOString(),
       }))
-      .reverse(),
+      .reverse(), // newest first
   };
 }
 
-
+// GET /api/v1/incidents
+// admin/security -> all incidents, reporter -> only their own
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession(req);
@@ -88,14 +91,23 @@ export async function GET(req: NextRequest) {
   }
 }
 
+// POST /api/v1/incidents  -> report a new emergency
+// body: { categoryId, location, description }
 export async function POST(req: NextRequest) {
   try {
     const session = await getSession(req);
     if (!session) return fail("Unauthorized", 401);
 
-    const { categoryId, location, description } = await req.json();
+    const { categoryId, location, description, buildingId } = await req.json();
     if (!categoryId || !isValidObjectId(categoryId) || !location?.trim() || !description?.trim())
       return fail("Invalid parameters");
+
+    if (
+      buildingId !== undefined &&
+      buildingId !== null &&
+      !CAMPUS_BUILDINGS.some((b) => b.id === Number(buildingId))
+    )
+      return fail("Invalid building");
 
     await connectDB();
 
@@ -103,6 +115,7 @@ export async function POST(req: NextRequest) {
     if (!category) return fail("Category not found", 404);
     if (category.status !== "active") return fail("Category is inactive");
 
+    // EMG-2026-1001, EMG-2026-1002, ... (retries if two reports collide)
     const year = new Date().getFullYear();
     const base = await incidentModel.countDocuments({
       emergencyId: new RegExp(`^EMG-${year}-`),
@@ -116,6 +129,7 @@ export async function POST(req: NextRequest) {
           category: categoryId,
           location: location.trim(),
           description: description.trim(),
+          buildingId: buildingId ? Number(buildingId) : undefined,
           reporter: session.id,
           updates: [{ message: "Report received", author: session.id }],
         });
@@ -139,6 +153,8 @@ export async function POST(req: NextRequest) {
   }
 }
 
+// PATCH /api/v1/incidents   (admin or security only)
+// body: { id, status?, assignedTo? (user id or null), update? (text) }
 export async function PATCH(req: NextRequest) {
   try {
     const session = await getSession(req);
