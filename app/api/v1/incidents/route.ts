@@ -6,6 +6,7 @@ import incidentModel from "@/models/incidentSchema";
 import categoryModel from "@/models/categoriesSchema";
 import userModel from "@/models/userSchema";
 import { CAMPUS_BUILDINGS } from "@/lib/campus";
+import { signPhotoPaths } from "@/lib/supabaseAdmin";
 
 const STATUSES = ["reported", "acknowledged", "responding", "resolved"];
 
@@ -29,6 +30,7 @@ type Row = {
   createdAt: Date;
   resolvedAt?: Date | null;
   buildingId?: number | null;
+  photoPath?: string | null;
   category?: { _id: unknown; categoryName: string } | null;
   reporter?: { _id: unknown; fullName: string; phoneNumber?: unknown } | null;
   assignedTo?: { _id: unknown; fullName: string } | null;
@@ -39,7 +41,7 @@ type Row = {
   }[];
 };
 
-function serialize(i: Row) {
+function serialize(i: Row, photoUrls?: Map<string, string>) {
   return {
     _id: String(i._id),
     id: i.emergencyId,
@@ -56,6 +58,7 @@ function serialize(i: Row) {
     createdAt: i.createdAt.toISOString(),
     resolvedAt: i.resolvedAt ? i.resolvedAt.toISOString() : null,
     buildingId: i.buildingId ?? null,
+    photoUrl: i.photoPath ? (photoUrls?.get(i.photoPath) ?? null) : null,
     date: manilaDate(i.createdAt),
     updates: (i.updates ?? [])
       .map((u) => ({
@@ -63,12 +66,11 @@ function serialize(i: Row) {
         author: u.author?.fullName ?? "System",
         createdAt: u.createdAt.toISOString(),
       }))
-      .reverse(), // newest first
+      .reverse(),
   };
 }
 
-// GET /api/v1/incidents
-// admin/security -> all incidents, reporter -> only their own
+
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession(req);
@@ -82,8 +84,12 @@ export async function GET(req: NextRequest) {
       .populate(populate)
       .lean()) as unknown as Row[];
 
+    const urls = await signPhotoPaths(
+      rows.flatMap((row) => (row.photoPath ? [row.photoPath] : [])),
+    );
+
     return NextResponse.json(
-      { success: true, count: rows.length, data: rows.map(serialize) },
+      { success: true, count: rows.length, data: rows.map((row) => serialize(row, urls)) },
       { status: 200 },
     );
   } catch (error) {
@@ -91,14 +97,14 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/v1/incidents  -> report a new emergency
-// body: { categoryId, location, description }
+
 export async function POST(req: NextRequest) {
   try {
     const session = await getSession(req);
     if (!session) return fail("Unauthorized", 401);
 
-    const { categoryId, location, description, buildingId } = await req.json();
+    const { categoryId, location, description, buildingId, photoPath } =
+      await req.json();
     if (!categoryId || !isValidObjectId(categoryId) || !location?.trim() || !description?.trim())
       return fail("Invalid parameters");
 
@@ -109,13 +115,22 @@ export async function POST(req: NextRequest) {
     )
       return fail("Invalid building");
 
+    if (
+      photoPath &&
+      !(
+        typeof photoPath === "string" &&
+        photoPath.startsWith(`${session.id}/`) &&
+        /^[\w-]+\/[\w.-]+\.(jpg|png|webp)$/.test(photoPath)
+      )
+    )
+      return fail("Invalid photo");
+
     await connectDB();
 
     const category = await categoryModel.findById(categoryId);
     if (!category) return fail("Category not found", 404);
     if (category.status !== "active") return fail("Category is inactive");
 
-    // EMG-2026-1001, EMG-2026-1002, ... (retries if two reports collide)
     const year = new Date().getFullYear();
     const base = await incidentModel.countDocuments({
       emergencyId: new RegExp(`^EMG-${year}-`),
@@ -130,6 +145,7 @@ export async function POST(req: NextRequest) {
           location: location.trim(),
           description: description.trim(),
           buildingId: buildingId ? Number(buildingId) : undefined,
+          photoPath: photoPath || undefined,
           reporter: session.id,
           updates: [{ message: "Report received", author: session.id }],
         });
@@ -145,7 +161,7 @@ export async function POST(req: NextRequest) {
       .lean()) as unknown as Row;
 
     return NextResponse.json(
-      { success: true, message: "Emergency reported", data: serialize(fresh) },
+      { success: true, message: "Emergency reported", data: serialize(fresh, await signPhotoPaths(fresh.photoPath ? [fresh.photoPath] : [])) },
       { status: 201 },
     );
   } catch (error) {
@@ -153,15 +169,13 @@ export async function POST(req: NextRequest) {
   }
 }
 
-// PATCH /api/v1/incidents   (admin or security only)
-// body: { id, status?, assignedTo? (user id or null), update? (text) }
 export async function PATCH(req: NextRequest) {
   try {
     const session = await getSession(req);
     if (!session) return fail("Unauthorized", 401);
     if (session.role === "reporter") return fail("Forbidden", 403);
 
-    const { id, status, assignedTo, update } = await req.json();
+    const { id, status, assignedTo, update, buildingId } = await req.json();
     if (!id || !isValidObjectId(id)) return fail("Invalid incident id");
 
     await connectDB();
@@ -196,6 +210,20 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
+    if (buildingId !== undefined) {
+      if (buildingId === null) {
+        incident.buildingId = undefined;
+        logs.push("Map pin removed");
+      } else {
+        const building = CAMPUS_BUILDINGS.find((b) => b.id === Number(buildingId));
+        if (!building) return fail("Invalid building");
+        if (incident.buildingId !== building.id) {
+          incident.buildingId = building.id;
+          logs.push(`Pinned to building ${building.id}: ${building.name}`);
+        }
+      }
+    }
+
     if (typeof update === "string" && update.trim()) logs.push(update.trim());
 
     if (logs.length === 0) return fail("No changes");
@@ -211,7 +239,7 @@ export async function PATCH(req: NextRequest) {
       .lean()) as unknown as Row;
 
     return NextResponse.json(
-      { success: true, message: "Incident updated", data: serialize(fresh) },
+      { success: true, message: "Incident updated", data: serialize(fresh, await signPhotoPaths(fresh.photoPath ? [fresh.photoPath] : [])) },
       { status: 200 },
     );
   } catch (error) {

@@ -32,7 +32,6 @@ const serialize = (n: Row) => ({
   createdAt: n.createdAt.toISOString(),
 });
 
-
 export async function GET(req: NextRequest) {
   try {
     const session = await getSession(req);

@@ -1,3 +1,5 @@
+import { getSupabaseBrowser } from "@/lib/supabaseClient";
+
 const handleError = (error: any) => {
   return error instanceof Error ? error.message : "Something went wrong";
 };
@@ -6,7 +8,6 @@ const headers = {
   "Content-Type": "application/json",
 };
 
-// one helper for every call: returns the API json, or { success: false, message }
 async function request(url: string, method: string, body?: unknown) {
   try {
     const req = await fetch(url, {
@@ -58,6 +59,7 @@ export async function loginFunc(email: string, password: string) {
   }
 }
 
+// keep your own version of this one if your logout route differs
 export const logoutFunc = () => request("/api/v1/auth/logout", "POST");
 //end of auth
 
@@ -66,7 +68,7 @@ export const getAdmin = () => request("/api/v1/admin?type=me", "GET");
 
 export const getUsers = () => request("/api/v1/admin?type=users", "GET");
 
-// security 
+// security users only (for the Assign Responder list)
 export const getResponders = () =>
   request("/api/v1/admin?type=users&role=Security", "GET");
 
@@ -124,22 +126,28 @@ export const createIncident = (p: {
   location: string;
   description: string;
   buildingId?: number;
+  photoPath?: string;
 }) => request("/api/v1/incidents", "POST", p);
 
 export const updateIncident = (
   id: string,
-  changes: { status?: string; assignedTo?: string | null; update?: string },
+  changes: {
+    status?: string;
+    assignedTo?: string | null;
+    update?: string;
+    buildingId?: number | null;
+  },
 ) => request("/api/v1/incidents", "PATCH", { id, ...changes });
 //end of incidents
 
-//me 
+//me (any logged-in role)
 export const getMe = () => request("/api/v1/me", "GET");
 
 export const updateMe = (phoneNumber: string) =>
   request("/api/v1/me", "PATCH", { phoneNumber });
 //end of me
 
-
+//notifications
 export const getNotifications = () => request("/api/v1/notifications", "GET");
 
 export const sendNotification = (p: {
@@ -150,3 +158,27 @@ export const sendNotification = (p: {
   audience: string[];
   status?: "draft" | "sent";
 }) => request("/api/v1/notifications", "POST", p);
+//end of notifications
+
+//photos
+export async function uploadIncidentPhoto(file: File) {
+  try {
+    const signed = await request("/api/v1/uploads", "POST", {
+      fileName: file.name,
+      contentType: file.type,
+      size: file.size,
+    });
+    if (!signed.success) return signed;
+
+    const { bucket, path, token } = signed.data;
+    const { error } = await getSupabaseBrowser()
+      .storage.from(bucket)
+      .uploadToSignedUrl(path, token, file, { contentType: file.type });
+    if (error) return { success: false, message: error.message };
+
+    return { success: true, data: { path } };
+  } catch (error) {
+    return { success: false, message: handleError(error) };
+  }
+}
+//end of photos

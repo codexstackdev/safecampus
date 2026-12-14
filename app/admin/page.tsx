@@ -25,6 +25,7 @@ import {
   Flame,
   HeartPulse,
   MapPin,
+  LogOut,
   Megaphone,
   MoreHorizontal,
   Moon,
@@ -84,12 +85,12 @@ type Incident = {
   date: string;
   status: Status;
   description: string;
-  // extra fields that come from the API
   _id?: string;
   createdAt?: string;
   reporterPhone?: string;
   assignedTo?: { _id: string; fullName: string } | null;
   updates?: { message: string; author: string; createdAt: string }[];
+  photoUrl?: string | null;
 };
 type UserRecord = {
   id: string;
@@ -146,7 +147,7 @@ const timeAgo = (iso: string) => {
 const formatMs = (ms: number) =>
   ms ? `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s` : "—";
 
-// keeps the existing `incident.time` usage (table, CSV) working
+
 const toIncident = (i: IncidentProp): Incident => ({
   ...i,
   time: timeAgo(i.createdAt),
@@ -549,7 +550,7 @@ export default function Page() {
   const [reportGenerated, setReportGenerated] = useState(false);
   const [responseUpdate, setResponseUpdate] = useState("");
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [selectedResponder, setSelectedResponder] = useState(""); // user id
+  const [selectedResponder, setSelectedResponder] = useState(""); 
   const [users, setUsers] = useState<usersProp[]>([]);
   const [stats, setStats] = useState<StatsProp | null>(null);
   const [responders, setResponders] = useState<usersProp[]>([]);
@@ -557,7 +558,6 @@ export default function Page() {
   const { theme, setTheme } = useTheme();
   const router = useRouter();
 
-  // one-time loads
   useEffect(() => {
     getAdmin().then((data) => setAdminData(data.data));
     getUsers().then((data) => setUsers(data.data));
@@ -569,7 +569,6 @@ export default function Page() {
     });
   }, []);
 
-  // incidents + stats load now and refresh every 15s (real-time feed)
   useEffect(() => {
     const refresh = () => {
       getIncidents().then((res) => {
@@ -591,7 +590,6 @@ export default function Page() {
     return () => clearInterval(timer);
   }, []);
 
-  // header clock (set after mount so server and client markup match)
   useEffect(() => {
     const tick = () =>
       setNowLabel(
@@ -699,7 +697,6 @@ export default function Page() {
   const saveUser = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
-    // add a new user
     if (!editingUserId) {
       const password = String(
         new FormData(e.currentTarget).get("password") ?? "",
@@ -712,7 +709,6 @@ export default function Page() {
       return notify("New user added successfully");
     }
 
-    // edit an existing user
     const res = await updateUser(editingUserId, userForm);
     if (!res.success) return notify(res.message);
 
@@ -814,6 +810,7 @@ export default function Page() {
     setDeleteCategoryId(null);
     notify("Category deleted");
   };
+
 
   const applyIncident = (raw: IncidentProp) => {
     const updated = toIncident(raw);
@@ -1850,6 +1847,14 @@ export default function Page() {
                 </button>
                 <button
                   type="button"
+                  aria-label="Sign out"
+                  onClick={() => logoutFunc().then(() => router.replace("/"))}
+                  className="grid size-9 place-items-center rounded-lg border border-border bg-card hover:bg-accent lg:hidden"
+                >
+                  <LogOut className="size-4" />
+                </button>
+                <button
+                  type="button"
                   aria-label="Notifications"
                   onClick={() => notify("You are all caught up")}
                   className="relative grid size-9 place-items-center rounded-lg border border-border bg-card hover:bg-accent"
@@ -2184,6 +2189,23 @@ export default function Page() {
                   {selectedIncident.description}
                 </p>
               </section>
+              {selectedIncident.photoUrl && (
+                <section className="space-y-2">
+                  <h3 className="text-xs font-semibold">Photo from the reporter</h3>
+                  <a
+                    href={selectedIncident.photoUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={selectedIncident.photoUrl}
+                      alt="Photo attached to the report"
+                      className="max-h-72 w-full rounded-xl border border-border object-cover"
+                    />
+                  </a>
+                </section>
+              )}
               <section className="flex items-center gap-3 rounded-xl bg-muted/50 p-3">
                 <span className="grid size-10 place-items-center rounded-lg bg-primary/10 text-xs font-bold text-primary">
                   {selectedIncident.reporter

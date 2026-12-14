@@ -20,6 +20,7 @@ const incidentSchema = new mongoose.Schema(
     },
     location: { type: String, required: true, trim: true },
     buildingId: { type: Number, min: 1, max: 45 },
+    photoPath: { type: String },
     description: { type: String, required: true, trim: true },
     reporter: {
       type: mongoose.Schema.Types.ObjectId,
@@ -44,6 +45,11 @@ const incidentSchema = new mongoose.Schema(
 );
 
 incidentSchema.index({ createdAt: -1 });
+
+if (mongoose.models.incidents && (!mongoose.models.incidents.schema.path("buildingId") ||
+    !mongoose.models.incidents.schema.path("photoPath"))) {
+  mongoose.deleteModel("incidents");
+}
 
 const incidentModel =
   mongoose.models.incidents || mongoose.model("incidents", incidentSchema);

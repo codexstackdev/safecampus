@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
     const dbRole = ROLE_TO_DB[String(role).toLowerCase()];
     if (!dbRole) return fail("Invalid role");
 
+
     const phone = Number(String(phoneNumber).replace(/\D/g, ""));
     if (!phone) return fail("Invalid phone number");
 

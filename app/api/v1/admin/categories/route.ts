@@ -7,6 +7,7 @@ import { isValidObjectId } from "mongoose";
 const LABELS = ["concern", "accident", "disaster"];
 const STATUSES = ["active", "inactive"];
 
+
 function normalizeStatus(value: unknown) {
   if (typeof value === "boolean") return value ? "active" : "inactive";
   if (typeof value === "string" && STATUSES.includes(value)) return value;

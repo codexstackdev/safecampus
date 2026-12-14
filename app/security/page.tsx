@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -38,7 +38,11 @@ import {
   sendNotification,
   updateIncident,
 } from "@/hooks/action";
-import { buildingById } from "@/lib/campus";
+import {
+  CAMPUS_BUILDINGS,
+  buildingById,
+  guessBuildingId,
+} from "@/lib/campus";
 
 const CampusMap3D = dynamic(() => import("@/app/components/CampusMap3D"), {
   ssr: false,
@@ -131,6 +135,10 @@ export default function SecurityPage() {
     null,
   );
   const [mapResetKey, setMapResetKey] = useState(0);
+  const [focusBuildingId, setFocusBuildingId] = useState<number | null>(null);
+  const [focusKey, setFocusKey] = useState(0);
+  const [mapHighlightId, setMapHighlightId] = useState<string | undefined>();
+  const mapSectionRef = useRef<HTMLElement>(null);
   const [sending, setSending] = useState(false);
   const [notificationTitle, setNotificationTitle] = useState(
     "Heavy Rainfall Advisory",
@@ -148,14 +156,12 @@ export default function SecurityPage() {
     faculty: false,
   });
 
-  // who is logged in (one time)
   useEffect(() => {
     getMe().then((res) => {
       if (res.success) setMe(res.data);
     });
   }, []);
 
-  // incidents + announcements load now and refresh every 15s
   useEffect(() => {
     const refresh = () => {
       getIncidents().then((res) => {
@@ -177,7 +183,6 @@ export default function SecurityPage() {
     return () => clearInterval(timer);
   }, []);
 
-  // clock (also drives the "x min ago" labels)
   useEffect(() => {
     const tick = () => setNow(Date.now());
     const first = setTimeout(tick, 0);
@@ -210,6 +215,12 @@ export default function SecurityPage() {
   );
 
   const activeIncidents = incidents.filter((i) => i.status !== "Resolved");
+
+  const mapIncidents = activeIncidents.map((i) => ({
+    ...i,
+    buildingId: i.buildingId ?? guessBuildingId(i.location),
+  }));
+  const unpinnedCount = mapIncidents.filter((i) => !i.buildingId).length;
   const myAssignments = incidents.filter(
     (i) => me && i.assignedTo?._id === me._id,
   );
@@ -219,12 +230,49 @@ export default function SecurityPage() {
       i.status === "Resolved" && i.resolvedAt && manilaDay(i.resolvedAt) === today,
   ).length;
 
-  // swaps an updated incident (from the API) into the list and the open panel
+
   const applyIncident = (updated: SecurityIncident) => {
     setIncidents((current) =>
       current.map((i) => (i._id === updated._id ? updated : i)),
     );
     setSelectedIncident(updated);
+  };
+
+  const viewOnMap = (incident: SecurityIncident) => {
+    const id = incident.buildingId ?? guessBuildingId(incident.location);
+    setActiveTab("dashboard");
+    setSelectedIncident(null);
+    setMapHighlightId(incident._id);
+    if (id) {
+      setSelectedBuildingId(id);
+      setFocusBuildingId(id);
+      setFocusKey((key) => key + 1);
+    } else {
+      notify("No building saved for this incident yet. Choose one under “Pin on map”.");
+    }
+    window.setTimeout(
+      () =>
+        mapSectionRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        }),
+      120,
+    );
+  };
+
+  const pinToBuilding = async (value: string) => {
+    if (!selectedIncident) return;
+    const res = await updateIncident(selectedIncident._id, {
+      buildingId: value ? Number(value) : null,
+    });
+    if (!res.success) return notify(res.message);
+    applyIncident(res.data);
+    notify(value ? "Incident pinned on the map" : "Map pin removed");
+  };
+
+  const openIncidentById = (id: string) => {
+    const found = incidents.find((i) => i._id === id);
+    if (found) setSelectedIncident(found);
   };
 
   const updateIncidentStatus = async (status: IncidentStatus) => {
@@ -386,7 +434,10 @@ export default function SecurityPage() {
         </div>
 
         <div className="grid gap-4 xl:grid-cols-[1.25fr_1fr]">
-          <section className="overflow-hidden rounded-xl border border-border bg-card">
+          <section
+            ref={mapSectionRef}
+            className="overflow-hidden rounded-xl border border-border bg-card"
+          >
             <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-4 sm:px-5">
               <div>
                 <h2 className="text-sm font-bold">Campus map</h2>
@@ -399,6 +450,7 @@ export default function SecurityPage() {
                 onClick={() => {
                   setMapResetKey((key) => key + 1);
                   setSelectedBuildingId(null);
+                  setMapHighlightId(undefined);
                 }}
                 className="inline-flex h-9 items-center gap-2 rounded-lg border border-input bg-background px-3 text-xs font-semibold hover:bg-accent"
               >
@@ -407,14 +459,13 @@ export default function SecurityPage() {
             </div>
             <div className="relative m-3 h-105 overflow-hidden rounded-lg border border-border sm:m-4 sm:h-125">
               <CampusMap3D
-                incidents={activeIncidents}
-                selectedIncidentId={selectedIncident?._id}
+                incidents={mapIncidents}
+                selectedIncidentId={selectedIncident?._id ?? mapHighlightId}
                 selectedBuildingId={selectedBuildingId}
                 resetKey={mapResetKey}
-                onSelectIncident={(id) => {
-                  const found = incidents.find((i) => i._id === id);
-                  if (found) setSelectedIncident(found);
-                }}
+                focusBuildingId={focusBuildingId}
+                focusKey={focusKey}
+                onSelectIncident={openIncidentById}
                 onSelectBuilding={setSelectedBuildingId}
               />
               {selectedBuildingId && buildingById(selectedBuildingId) && (
@@ -441,13 +492,13 @@ export default function SecurityPage() {
                     </button>
                   </div>
                   <div className="mt-3 space-y-1.5 border-t border-border pt-2">
-                    {activeIncidents
+                    {mapIncidents
                       .filter((i) => i.buildingId === selectedBuildingId)
                       .map((i) => (
                         <button
                           type="button"
                           key={i._id}
-                          onClick={() => setSelectedIncident(i)}
+                          onClick={() => openIncidentById(i._id)}
                           className="flex w-full items-center justify-between gap-2 rounded-lg bg-muted/60 px-2 py-1.5 text-left text-[10px] hover:bg-accent"
                         >
                           <span className="min-w-0 truncate font-semibold">
@@ -456,7 +507,7 @@ export default function SecurityPage() {
                           <StatusBadge status={i.status} />
                         </button>
                       ))}
-                    {activeIncidents.filter(
+                    {mapIncidents.filter(
                       (i) => i.buildingId === selectedBuildingId,
                     ).length === 0 && (
                       <p className="text-[10px] text-muted-foreground">
@@ -466,10 +517,10 @@ export default function SecurityPage() {
                   </div>
                 </div>
               )}
-              {activeIncidents.some((i) => !i.buildingId) && (
-                <span className="absolute right-3 top-3 z-20 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[10px] text-muted-foreground shadow-sm">
-                  {activeIncidents.filter((i) => !i.buildingId).length} incident(s)
-                  without a building aren&apos;t pinned
+              {unpinnedCount > 0 && (
+                <span className="absolute right-3 top-3 z-20 max-w-56 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[10px] text-muted-foreground shadow-sm">
+                  {unpinnedCount} incident(s) aren&apos;t pinned. Open one and
+                  choose a building under “Pin on map”.
                 </span>
               )}
               <div className="absolute bottom-3 left-3 z-20 flex flex-wrap gap-3 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] shadow-sm">
@@ -1077,14 +1128,32 @@ export default function SecurityPage() {
                   <MapPin className="size-4 text-primary" />
                   {selectedIncident.location}
                 </p>
-                <a
-                  href={`https://maps.google.com/?q=${encodeURIComponent(selectedIncident.location)}`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => viewOnMap(selectedIncident)}
                   className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary"
                 >
-                  View map <ChevronRight className="size-3.5" />
-                </a>
+                  View on campus map <ChevronRight className="size-3.5" />
+                </button>
+                <label className="mt-3 block text-[10px] font-semibold text-muted-foreground">
+                  Pin on map
+                  <select
+                    value={selectedIncident.buildingId ?? ""}
+                    onChange={(event) => pinToBuilding(event.target.value)}
+                    className="mt-1 min-h-9 w-full rounded-lg border border-input bg-background px-2 text-xs font-normal text-foreground"
+                  >
+                    <option value="">
+                      {guessBuildingId(selectedIncident.location)
+                        ? `Not saved (matched building ${guessBuildingId(selectedIncident.location)} from the location text)`
+                        : "Not pinned"}
+                    </option>
+                    {CAMPUS_BUILDINGS.map((building) => (
+                      <option key={building.id} value={building.id}>
+                        {building.id}. {building.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold">Description</h3>
@@ -1092,6 +1161,23 @@ export default function SecurityPage() {
                   {selectedIncident.description}
                 </p>
               </section>
+              {selectedIncident.photoUrl && (
+                <section className="space-y-2">
+                  <h3 className="text-xs font-semibold">Photo from the reporter</h3>
+                  <a
+                    href={selectedIncident.photoUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={selectedIncident.photoUrl}
+                      alt="Photo attached to the report"
+                      className="max-h-72 w-full rounded-xl border border-border object-cover"
+                    />
+                  </a>
+                </section>
+              )}
               <section className="flex items-center gap-3 rounded-xl border border-border p-4">
                 <span className="grid size-10 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                   {initials(selectedIncident.reporter)}

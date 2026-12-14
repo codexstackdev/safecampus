@@ -16,8 +16,8 @@ export type CampusBuilding = {
 };
 
 export const MAP_ORIGIN = { x: 1385, y: 825 }; 
-export const MAP_SCALE = 0.1; 
-export const FLOOR_HEIGHT = 1.6; 
+export const MAP_SCALE = 0.1;
+export const FLOOR_HEIGHT = 1.6;
 
 export const toWorld = (px: number, py: number): [number, number] => [
   (px - MAP_ORIGIN.x) * MAP_SCALE,
@@ -31,7 +31,6 @@ type Row = [
   floors: number,
   parts: CampusPart[],
 ];
-
 
 const UNDER_CONSTRUCTION = [17, 18, 20];
 
@@ -83,7 +82,7 @@ const rows: Row[] = [
   [36, "Students University Park with 4 Rentable Food Stalls with Mini Chapel", "Student Park", 0.3, [{ cx: 790, cy: 1160, w: 110, h: 105 }]],
   [37, "Proposed 4-Storey University Boys' Dormitory", "Student Quarter", 4, [{ cx: 1540, cy: 905, w: 95, h: 50, rot: 110 }]],
   [38, "Proposed STP Facility Area", "—", 0.6, [{ cx: 1042, cy: 980, w: 30, h: 25 }]],
-  [39, "Oval", "Sport Activity", 0, []], // drawn separately, see OVAL
+  [39, "Oval", "Sport Activity", 0, []],
   [
     40,
     "Proposed Bus Garage",
@@ -116,7 +115,6 @@ export const CAMPUS_BUILDINGS: CampusBuilding[] = rows.map(
   }),
 );
 
-
 export const OVAL = { cx: 1270, cy: 620, rx: 320, ry: 130 };
 
 export const ASSEMBLY_POINTS = [
@@ -130,9 +128,20 @@ export const ASSEMBLY_POINTS = [
 export const buildingById = (id?: number | null) =>
   CAMPUS_BUILDINGS.find((building) => building.id === id);
 
+export const guessBuildingId = (text?: string | null): number | null => {
+  const value = (text ?? "").toLowerCase();
+  if (value.length < 3) return null;
+  const hit = CAMPUS_BUILDINGS.find((building) => {
+    const short = building.name
+      .toLowerCase()
+      .replace(/^(proposed|existing)\s+/, "");
+    return value.includes(short) || (value.length >= 5 && short.includes(value));
+  });
+  return hit?.id ?? null;
+};
+
 export const buildingHeight = (building: CampusBuilding) =>
   Math.max(building.floors * FLOOR_HEIGHT, 0.25);
-
 
 export const buildingCenter = (building: CampusBuilding): [number, number] => {
   if (building.parts.length === 0) return toWorld(OVAL.cx, OVAL.cy);

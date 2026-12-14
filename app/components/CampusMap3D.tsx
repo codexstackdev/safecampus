@@ -1,7 +1,8 @@
+// FILE PATH: app/components/CampusMap3D.tsx
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Edges, Html, OrbitControls } from "@react-three/drei";
 import * as THREE from "three";
 import { useTheme } from "next-themes";
@@ -31,6 +32,8 @@ type Props = {
   selectedIncidentId?: string;
   selectedBuildingId?: number | null;
   resetKey?: number; // change this number to send the camera back home
+  focusBuildingId?: number | null; // fly the camera to this building...
+  focusKey?: number; // ...whenever this number changes
   onSelectIncident?: (incidentId: string) => void;
   onSelectBuilding?: (buildingId: number) => void;
 };
@@ -277,11 +280,58 @@ function Pin({
   );
 }
 
-function Controls({ resetKey }: { resetKey: number }) {
+function Controls({
+  resetKey,
+  focusKey,
+  focusTarget,
+}: {
+  resetKey: number;
+  focusKey: number;
+  focusTarget: [number, number] | null;
+}) {
   const ref = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const camera = useThree((state) => state.camera);
+  const goal = useRef<{ target: THREE.Vector3; position: THREE.Vector3 } | null>(
+    null,
+  );
+  const latestTarget = useRef(focusTarget);
+
   useEffect(() => {
-    if (resetKey > 0) ref.current?.reset();
+    latestTarget.current = focusTarget;
+  });
+
+  useEffect(() => {
+    if (resetKey > 0) {
+      goal.current = null;
+      ref.current?.reset();
+    }
   }, [resetKey]);
+
+  useEffect(() => {
+    const target = latestTarget.current;
+    if (focusKey === 0 || !target) return;
+    goal.current = {
+      target: new THREE.Vector3(target[0], 0, target[1]),
+      position: new THREE.Vector3(target[0], 42, target[1] + 36),
+    };
+  }, [focusKey]);
+
+  // glide toward the goal, then let the user take over again
+  useFrame((_, delta) => {
+    const g = goal.current;
+    const controls = ref.current;
+    if (!g || !controls) return;
+    const k = 1 - Math.exp(-delta * 4);
+    controls.target.lerp(g.target, k);
+    camera.position.lerp(g.position, k);
+    controls.update();
+    if (
+      camera.position.distanceTo(g.position) < 0.3 &&
+      controls.target.distanceTo(g.target) < 0.1
+    )
+      goal.current = null;
+  });
+
   return (
     <OrbitControls
       ref={ref}
@@ -300,6 +350,8 @@ function Scene({
   selectedIncidentId,
   selectedBuildingId,
   resetKey = 0,
+  focusBuildingId = null,
+  focusKey = 0,
   onSelectIncident,
   onSelectBuilding,
 }: Props) {
@@ -343,6 +395,8 @@ function Scene({
   }, [incidents]);
 
   const hovered = hoveredId ? buildingById(hoveredId) : undefined;
+  const focusBuilding = focusBuildingId ? buildingById(focusBuildingId) : undefined;
+  const focusTarget = focusBuilding ? buildingCenter(focusBuilding) : null;
 
   return (
     <>
@@ -444,7 +498,11 @@ function Scene({
         </Html>
       )}
 
-      <Controls resetKey={resetKey} />
+      <Controls
+        resetKey={resetKey}
+        focusKey={focusKey}
+        focusTarget={focusTarget}
+      />
     </>
   );
 }

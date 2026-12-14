@@ -1,3 +1,4 @@
+// FILE PATH: app/reporter/page.tsx
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
@@ -19,6 +20,7 @@ import {
   Info,
   LifeBuoy,
   LocateFixed,
+  Loader2,
   LogOut,
   Mail,
   MapPin,
@@ -27,14 +29,20 @@ import {
   Shield,
   ShieldCheck,
   Siren,
+  Trash2,
   TriangleAlert,
   UserRound,
   Users,
   Zap,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
 import { IncidentProp, MeProp, NotificationProp } from "@/hooks/types";
-import { CAMPUS_BUILDINGS, buildingById } from "@/lib/campus";
+import {
+  CAMPUS_BUILDINGS,
+  buildingById,
+  guessBuildingId,
+} from "@/lib/campus";
 import {
   createIncident,
   getCategories,
@@ -43,7 +51,20 @@ import {
   getNotifications,
   logoutFunc,
   updateMe,
+  uploadIncidentPhoto,
 } from "@/hooks/action";
+
+const CampusMap3D = dynamic(() => import("@/app/components/CampusMap3D"), {
+  ssr: false,
+  loading: () => (
+    <div className="grid h-full place-items-center text-xs text-muted-foreground">
+      Loading campus map…
+    </div>
+  ),
+});
+
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
 
 type View = "home" | "submit" | "track" | "reports" | "alerts" | "profile";
 type IncidentStatus = "Reported" | "Acknowledged" | "Responding" | "Resolved";
@@ -68,7 +89,6 @@ type Notice = {
 
 const READ_KEY = "safecampus:read-notices";
 
-// icon + color for a category: by name first, then by its label
 const visualRules = [
   { key: "fire", icon: Flame, color: "bg-destructive/10 text-destructive" },
   { key: "medic", icon: HeartPulse, color: "bg-primary/10 text-primary" },
@@ -145,7 +165,6 @@ const clock = (iso: string) =>
     timeZone: "Asia/Manila",
   });
 
-// 639175550182 -> +63 917 555 0182
 const formatPhone = (value?: string) => {
   const digits = (value ?? "").replace(/\D/g, "");
   if (digits.startsWith("63") && digits.length === 12)
@@ -261,7 +280,14 @@ export default function Page() {
   const [landmark, setLandmark] = useState("");
   const [locationMessage, setLocationMessage] = useState("");
   const [description, setDescription] = useState("");
-  const [photoName, setPhotoName] = useState("");
+  const [photo, setPhoto] = useState<{
+    name: string;
+    preview: string;
+    path: string;
+  } | null>(null);
+  const [photoStatus, setPhotoStatus] = useState<"idle" | "uploading">("idle");
+  const [photoError, setPhotoError] = useState("");
+  const [mapFocusKey, setMapFocusKey] = useState(0);
   const [confirmed, setConfirmed] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -272,7 +298,6 @@ export default function Page() {
   const [phoneError, setPhoneError] = useState("");
   const [editingPhone, setEditingPhone] = useState(false);
 
-  // who is logged in + the categories reporters can choose from (one time)
   useEffect(() => {
     getMe().then((res) => {
       if (res.success) setMe(res.data);
@@ -282,7 +307,6 @@ export default function Page() {
     });
   }, []);
 
-  // my reports + announcements load now and refresh every 15s
   useEffect(() => {
     const refresh = () => {
       getIncidents().then((res) => {
@@ -297,7 +321,6 @@ export default function Page() {
     return () => clearInterval(timer);
   }, []);
 
-  // clock (drives the "x min ago" labels and the greeting) + saved read state
   useEffect(() => {
     const tick = () => setNow(Date.now());
     const first = setTimeout(() => {
@@ -306,7 +329,7 @@ export default function Page() {
         const saved = localStorage.getItem(READ_KEY);
         if (saved) setReadIds(JSON.parse(saved));
       } catch {
-        // storage unavailable: everything just shows as unread
+       
       }
     }, 0);
     const timer = setInterval(tick, 30000);
@@ -324,7 +347,7 @@ export default function Page() {
     try {
       localStorage.setItem(READ_KEY, JSON.stringify(next));
     } catch {
-      // ignore
+
     }
   };
 
@@ -353,7 +376,6 @@ export default function Page() {
     profile: "Your SafeCampus account",
   };
 
-  // notifications = announcements from security + status updates on my reports
   const notices: Notice[] = [
     ...announcements.map(
       (item): Notice => ({
@@ -401,12 +423,46 @@ export default function Page() {
     setBuildingId(null);
     setLandmark("");
     setDescription("");
-    setPhotoName("");
+    if (photo) URL.revokeObjectURL(photo.preview);
+    setPhoto(null);
+    setPhotoStatus("idle");
+    setPhotoError("");
     setLocationMessage("");
     setSubmitError("");
     setReportSubmitted(false);
     setConfirmed(true);
     setView("submit");
+  };
+
+  const handlePhoto = async (file?: File) => {
+    if (!file) return;
+    setPhotoError("");
+    if (!PHOTO_TYPES.includes(file.type))
+      return setPhotoError("Use a JPG, PNG or WebP image.");
+    if (file.size > PHOTO_MAX_BYTES)
+      return setPhotoError("The photo is larger than 10 MB.");
+
+    if (photo) URL.revokeObjectURL(photo.preview);
+    const preview = URL.createObjectURL(file);
+    setPhoto({ name: file.name, preview, path: "" });
+    setPhotoStatus("uploading");
+
+    const res = await uploadIncidentPhoto(file);
+    if (!res.success) {
+      URL.revokeObjectURL(preview);
+      setPhoto(null);
+      setPhotoStatus("idle");
+      return setPhotoError(res.message);
+    }
+    setPhoto({ name: file.name, preview, path: res.data.path });
+    setPhotoStatus("idle");
+  };
+
+  const removePhoto = () => {
+    if (photo) URL.revokeObjectURL(photo.preview);
+    setPhoto(null);
+    setPhotoStatus("idle");
+    setPhotoError("");
   };
 
   const useCurrentLocation = () => {
@@ -448,6 +504,7 @@ export default function Page() {
       location: locationText,
       description,
       buildingId: buildingId ?? undefined,
+      photoPath: photo?.path || undefined,
     });
     setSubmitting(false);
     if (!res.success) return setSubmitError(res.message);
@@ -889,17 +946,18 @@ export default function Page() {
                 <p className="mt-1.5 text-sm text-muted-foreground">
                   Help responders find you quickly.
                 </p>
-                <div className="relative mt-5 grid h-48 place-items-center overflow-hidden rounded-xl bg-muted sm:h-56">
-                  <div
-                    className="absolute inset-0 opacity-60"
-                    style={{
-                      backgroundImage:
-                        "linear-gradient(32deg, transparent 45%, var(--background) 46%, var(--background) 51%, transparent 52%), linear-gradient(125deg, transparent 54%, var(--background) 55%, var(--background) 60%, transparent 61%)",
-                    }}
+                <div className="relative mt-5 h-72 overflow-hidden rounded-xl border border-border sm:h-96">
+                  <CampusMap3D
+                    incidents={[]}
+                    selectedBuildingId={buildingId}
+                    focusBuildingId={buildingId}
+                    focusKey={mapFocusKey}
+                    onSelectBuilding={setBuildingId}
                   />
-                  <MapPin className="relative size-10 fill-destructive text-destructive" />
-                  <span className="absolute bottom-3 left-3 rounded-md bg-background px-2.5 py-1.5 text-xs font-semibold shadow-sm">
-                    CHMSU Talisay Campus
+                  <span className="pointer-events-none absolute bottom-2 left-2 z-20 max-w-[85%] truncate rounded-md bg-background/90 px-2 py-1 text-[10px] font-semibold shadow-sm">
+                    {buildingId
+                      ? `Selected: ${buildingId}. ${buildingName}`
+                      : "Tap your building on the map, or pick it below"}
                   </span>
                 </div>
                 <button
@@ -925,13 +983,14 @@ export default function Page() {
                       <select
                         required
                         value={buildingId ?? ""}
-                        onChange={(event) =>
+                        onChange={(event) => {
                           setBuildingId(
                             event.target.value
                               ? Number(event.target.value)
                               : null,
-                          )
-                        }
+                          );
+                          setMapFocusKey((key) => key + 1);
+                        }}
                         className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none"
                       >
                         <option value="">Select the nearest building</option>
@@ -992,25 +1051,62 @@ export default function Page() {
                       Optional
                     </span>
                   </p>
-                  <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed border-input bg-muted/30 px-5 py-7 text-center transition-colors hover:bg-accent">
-                    <span className="grid size-11 place-items-center rounded-xl bg-primary/10 text-primary">
-                      <Camera className="size-5" />
-                    </span>
-                    <strong className="text-sm">
-                      {photoName || "Tap to add a photo"}
-                    </strong>
-                    <span className="text-xs text-muted-foreground">
-                      JPG or PNG, up to 10 MB
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg"
-                      className="sr-only"
-                      onChange={(event) =>
-                        setPhotoName(event.target.files?.[0]?.name ?? "")
-                      }
-                    />
-                  </label>
+                  {photo ? (
+                    <div className="overflow-hidden rounded-xl border border-border bg-muted/30">
+                      <img
+                        src={photo.preview}
+                        alt="Preview of the selected photo"
+                        className="max-h-64 w-full object-cover"
+                      />
+                      <div className="flex items-center justify-between gap-3 border-t border-border bg-card px-3 py-2 text-xs">
+                        <span className="min-w-0 flex-1 truncate">
+                          {photo.name}
+                        </span>
+                        {photoStatus === "uploading" ? (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                            <Loader2 className="size-3.5 animate-spin" />{" "}
+                            Uploading…
+                          </span>
+                        ) : (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 text-chart-5">
+                            <CheckCircle2 className="size-3.5" /> Uploaded
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={removePhoto}
+                          aria-label="Remove photo"
+                          className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-accent"
+                        >
+                          <Trash2 className="size-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <label className="flex cursor-pointer flex-col items-center gap-2 rounded-xl border border-dashed border-input bg-muted/30 px-5 py-7 text-center transition-colors hover:bg-accent">
+                      <span className="grid size-11 place-items-center rounded-xl bg-primary/10 text-primary">
+                        <Camera className="size-5" />
+                      </span>
+                      <strong className="text-sm">Tap to add a photo</strong>
+                      <span className="text-xs text-muted-foreground">
+                        JPG, PNG or WebP, up to 10 MB
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="sr-only"
+                        onChange={(event) => {
+                          handlePhoto(event.target.files?.[0]);
+                          event.target.value = "";
+                        }}
+                      />
+                    </label>
+                  )}
+                  {photoError && (
+                    <p role="alert" className="mt-2 text-xs text-destructive">
+                      {photoError}
+                    </p>
+                  )}
                 </div>
                 <div className="mt-5 flex items-start gap-3 rounded-xl border border-chart-3/20 bg-chart-3/5 p-3 text-chart-3">
                   <ShieldCheck className="size-5 shrink-0" />
@@ -1041,6 +1137,7 @@ export default function Page() {
                     ],
                     ["Location", locationText, 2],
                     ["Description", description, 3],
+                    ["Photo", photo ? photo.name : "None", 3],
                   ].map(([label, value, target]) => (
                     <div key={String(label)} className="relative p-4 pr-16">
                       <span className="text-xs text-muted-foreground">
@@ -1096,6 +1193,7 @@ export default function Page() {
                 type="submit"
                 disabled={
                   submitting ||
+                  photoStatus === "uploading" ||
                   (step === 1 && !selectedCategoryId) ||
                   (step === 4 && !confirmed)
                 }
@@ -1169,6 +1267,8 @@ export default function Page() {
       };
       const banner = statusBanner[activeReport.status];
       const latest = activeReport.updates[0];
+      const trackBuildingId =
+        activeReport.buildingId ?? guessBuildingId(activeReport.location);
 
       return (
         <div className="mx-auto max-w-3xl space-y-5">
@@ -1184,6 +1284,45 @@ export default function Page() {
               <MapPin className="size-4" /> {activeReport.location}
             </p>
           </section>
+          <section className="overflow-hidden rounded-2xl border border-border bg-card">
+            <div className="border-b border-border px-5 py-4 sm:px-6">
+              <SectionTitle
+                title="Location on campus"
+                subtitle={
+                  trackBuildingId
+                    ? `${trackBuildingId}. ${buildingById(trackBuildingId)?.name}`
+                    : "This report has no building on the map"
+                }
+              />
+            </div>
+            <div className="relative h-64 sm:h-80">
+              <CampusMap3D
+                key={activeReport._id}
+                incidents={[{ ...activeReport, buildingId: trackBuildingId }]}
+                selectedIncidentId={activeReport._id}
+                selectedBuildingId={trackBuildingId}
+                focusBuildingId={trackBuildingId}
+                focusKey={1}
+              />
+            </div>
+          </section>
+          {activeReport.photoUrl && (
+            <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
+              <SectionTitle title="Photo you attached" />
+              <a
+                href={activeReport.photoUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-4 block"
+              >
+                <img
+                  src={activeReport.photoUrl}
+                  alt="Photo attached to this report"
+                  className="max-h-80 w-full rounded-xl border border-border object-cover"
+                />
+              </a>
+            </section>
+          )}
           <section className="flex items-center gap-3 rounded-xl bg-primary p-4 text-primary-foreground">
             <span className="grid size-11 shrink-0 place-items-center rounded-full bg-primary-foreground/15">
               <Activity className="size-5" />
