@@ -1,7 +1,6 @@
-// FILE PATH: app/reporter/page.tsx
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -54,6 +53,7 @@ import {
   uploadIncidentPhoto,
 } from "@/hooks/action";
 
+// three.js can only run in the browser
 const CampusMap3D = dynamic(() => import("@/app/components/CampusMap3D"), {
   ssr: false,
   loading: () => (
@@ -85,10 +85,12 @@ type Notice = {
   createdAt: string;
   kind: "Emergency" | "Update";
   icon: typeof Activity;
+  reportId?: string; // set for status updates, so a click can open that report
 };
 
 const READ_KEY = "safecampus:read-notices";
 
+// icon + color for a category: by name first, then by its label
 const visualRules = [
   { key: "fire", icon: Flame, color: "bg-destructive/10 text-destructive" },
   { key: "medic", icon: HeartPulse, color: "bg-primary/10 text-primary" },
@@ -165,6 +167,7 @@ const clock = (iso: string) =>
     timeZone: "Asia/Manila",
   });
 
+// 639175550182 -> +63 917 555 0182
 const formatPhone = (value?: string) => {
   const digits = (value ?? "").replace(/\D/g, "");
   if (digits.startsWith("63") && digits.length === 12)
@@ -297,7 +300,10 @@ export default function Page() {
   const [phoneDraft, setPhoneDraft] = useState("");
   const [phoneError, setPhoneError] = useState("");
   const [editingPhone, setEditingPhone] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
 
+  // who is logged in + the categories reporters can choose from (one time)
   useEffect(() => {
     getMe().then((res) => {
       if (res.success) setMe(res.data);
@@ -307,6 +313,7 @@ export default function Page() {
     });
   }, []);
 
+  // my reports + announcements load now and refresh every 15s
   useEffect(() => {
     const refresh = () => {
       getIncidents().then((res) => {
@@ -321,6 +328,7 @@ export default function Page() {
     return () => clearInterval(timer);
   }, []);
 
+  // clock (drives the "x min ago" labels and the greeting) + saved read state
   useEffect(() => {
     const tick = () => setNow(Date.now());
     const first = setTimeout(() => {
@@ -329,7 +337,7 @@ export default function Page() {
         const saved = localStorage.getItem(READ_KEY);
         if (saved) setReadIds(JSON.parse(saved));
       } catch {
-       
+        // storage unavailable: everything just shows as unread
       }
     }, 0);
     const timer = setInterval(tick, 30000);
@@ -339,6 +347,27 @@ export default function Page() {
     };
   }, []);
 
+  // close the bell panel on outside click or Escape
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (
+        notifRef.current &&
+        !notifRef.current.contains(event.target as Node)
+      )
+        setNotifOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNotifOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [notifOpen]);
+
   const ago = (iso: string) => timeAgoFrom(iso, now);
 
   const markRead = (ids: string[]) => {
@@ -347,7 +376,7 @@ export default function Page() {
     try {
       localStorage.setItem(READ_KEY, JSON.stringify(next));
     } catch {
-
+      // ignore
     }
   };
 
@@ -376,6 +405,7 @@ export default function Page() {
     profile: "Your SafeCampus account",
   };
 
+  // notifications = announcements from security + status updates on my reports
   const notices: Notice[] = [
     ...announcements.map(
       (item): Notice => ({
@@ -403,6 +433,7 @@ export default function Page() {
             createdAt: update.createdAt,
             kind: "Update",
             icon: Activity,
+            reportId: report._id,
           }),
         ),
     ),
@@ -434,6 +465,7 @@ export default function Page() {
     setView("submit");
   };
 
+  // picks a photo, shows a preview and uploads it right away to Supabase
   const handlePhoto = async (file?: File) => {
     if (!file) return;
     setPhotoError("");
@@ -1053,6 +1085,7 @@ export default function Page() {
                   </p>
                   {photo ? (
                     <div className="overflow-hidden rounded-xl border border-border bg-muted/30">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={photo.preview}
                         alt="Preview of the selected photo"
@@ -1315,6 +1348,7 @@ export default function Page() {
                 rel="noreferrer"
                 className="mt-4 block"
               >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={activeReport.photoUrl}
                   alt="Photo attached to this report"
@@ -1687,7 +1721,7 @@ export default function Page() {
         {desktopSidebar}
         <div className="min-w-0">
           {mobileHeader}
-          <header className="sticky top-0 z-20 hidden h-19 items-center justify-between border-b border-border bg-background/95 px-8 backdrop-blur lg:flex">
+          <header className="sticky top-0 z-30 hidden h-19 items-center justify-between border-b border-border bg-background/95 px-8 backdrop-blur lg:flex">
             <div>
               <h1 className="text-lg font-bold tracking-tight">
                 {desktopTitle}
@@ -1700,6 +1734,104 @@ export default function Page() {
               <span className="text-xs text-muted-foreground">
                 {me?.fullName} · Talisay Campus
               </span>
+              <div ref={notifRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="Notifications"
+                  aria-expanded={notifOpen}
+                  onClick={() => setNotifOpen((open) => !open)}
+                  className="relative grid size-10 place-items-center rounded-full border border-border bg-card hover:bg-accent"
+                >
+                  <Bell className="size-4.5" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
+                </button>
+                {notifOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Notifications"
+                    className="absolute right-0 top-12 z-50 w-96 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border bg-card shadow-xl"
+                  >
+                    <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+                      <div>
+                        <strong className="text-sm">Notifications</strong>
+                        <span className="ml-2 text-[10px] text-muted-foreground">
+                          {unreadCount} unread
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={unreadCount === 0}
+                        onClick={markAllRead}
+                        className="text-[11px] font-semibold text-primary disabled:opacity-40"
+                      >
+                        Mark all read
+                      </button>
+                    </div>
+                    <div className="max-h-96 divide-y divide-border overflow-y-auto">
+                      {notices.slice(0, 8).map((notice) => {
+                        const NoticeIcon = notice.icon;
+                        const unread = isUnread(notice);
+                        return (
+                          <button
+                            key={notice.id}
+                            type="button"
+                            onClick={() => {
+                              markRead([notice.id]);
+                              setNotifOpen(false);
+                              const report = notice.reportId
+                                ? reports.find((r) => r._id === notice.reportId)
+                                : undefined;
+                              if (report) openReport(report);
+                              else setView("alerts");
+                            }}
+                            className={`flex w-full items-start gap-3 p-3 text-left hover:bg-accent ${unread ? "bg-primary/5" : ""}`}
+                          >
+                            <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
+                              <NoticeIcon className="size-4" />
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="text-[10px] font-bold uppercase tracking-wide text-primary">
+                                {notice.type}
+                              </span>
+                              <strong className="block truncate text-xs">
+                                {notice.title}
+                              </strong>
+                              <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                                {notice.description}
+                              </span>
+                              <span className="mt-1 block text-[10px] text-muted-foreground">
+                                {ago(notice.createdAt)}
+                              </span>
+                            </span>
+                            {unread && (
+                              <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />
+                            )}
+                          </button>
+                        );
+                      })}
+                      {notices.length === 0 && (
+                        <p className="p-6 text-center text-xs text-muted-foreground">
+                          You&apos;re all caught up.
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifOpen(false);
+                        setView("alerts");
+                      }}
+                      className="w-full border-t border-border px-4 py-3 text-center text-xs font-semibold text-primary hover:bg-accent"
+                    >
+                      View all notifications
+                    </button>
+                  </div>
+                )}
+              </div>
               <span className="grid size-10 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                 {initialsOf(me?.fullName)}
               </span>

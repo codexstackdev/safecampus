@@ -3,6 +3,7 @@
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
   type FormEvent,
   type ReactNode,
@@ -55,7 +56,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { adminProp, usersProp, IncidentProp, StatsProp } from "@/hooks/types";
+import {
+  adminProp,
+  usersProp,
+  IncidentProp,
+  NotificationProp,
+  StatsProp,
+} from "@/hooks/types";
 import {
   createCategory,
   createUser,
@@ -63,6 +70,7 @@ import {
   getAdmin,
   getCategories,
   getIncidents,
+  getNotifications,
   getResponders,
   getStats,
   getUsers,
@@ -73,6 +81,24 @@ import {
 } from "@/hooks/action";
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
+import dynamic from "next/dynamic";
+import {
+  CAMPUS_BUILDINGS,
+  buildingById,
+  guessBuildingId,
+} from "@/lib/campus";
+
+// three.js can only run in the browser
+const CampusMap3D = dynamic(() => import("@/app/components/CampusMap3D"), {
+  ssr: false,
+  loading: () => (
+    <div className="grid h-full place-items-center text-xs text-muted-foreground">
+      Loading campus map…
+    </div>
+  ),
+});
+
+const READ_KEY = "safecampus:admin-read-notices";
 
 type AdminPage = "dashboard" | "users" | "categories" | "history" | "reports";
 type Status = "Reported" | "Acknowledged" | "Responding" | "Resolved";
@@ -85,12 +111,14 @@ type Incident = {
   date: string;
   status: Status;
   description: string;
+  // extra fields that come from the API
   _id?: string;
   createdAt?: string;
   reporterPhone?: string;
   assignedTo?: { _id: string; fullName: string } | null;
   updates?: { message: string; author: string; createdAt: string }[];
   photoUrl?: string | null;
+  buildingId?: number | null;
 };
 type UserRecord = {
   id: string;
@@ -147,7 +175,7 @@ const timeAgo = (iso: string) => {
 const formatMs = (ms: number) =>
   ms ? `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s` : "—";
 
-
+// keeps the existing `incident.time` usage (table, CSV) working
 const toIncident = (i: IncidentProp): Incident => ({
   ...i,
   time: timeAgo(i.createdAt),
@@ -550,14 +578,27 @@ export default function Page() {
   const [reportGenerated, setReportGenerated] = useState(false);
   const [responseUpdate, setResponseUpdate] = useState("");
   const [assignmentOpen, setAssignmentOpen] = useState(false);
-  const [selectedResponder, setSelectedResponder] = useState(""); 
+  const [selectedResponder, setSelectedResponder] = useState(""); // user id
   const [users, setUsers] = useState<usersProp[]>([]);
   const [stats, setStats] = useState<StatsProp | null>(null);
   const [responders, setResponders] = useState<usersProp[]>([]);
   const [nowLabel, setNowLabel] = useState("");
+  const [announcements, setAnnouncements] = useState<NotificationProp[]>([]);
+  const [readIds, setReadIds] = useState<string[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
+  const mapSectionRef = useRef<HTMLElement>(null);
+  const [selectedBuildingId, setSelectedBuildingId] = useState<number | null>(
+    null,
+  );
+  const [mapResetKey, setMapResetKey] = useState(0);
+  const [focusBuildingId, setFocusBuildingId] = useState<number | null>(null);
+  const [focusKey, setFocusKey] = useState(0);
+  const [mapHighlightId, setMapHighlightId] = useState<string | undefined>();
   const { theme, setTheme } = useTheme();
   const router = useRouter();
 
+  // one-time loads
   useEffect(() => {
     getAdmin().then((data) => setAdminData(data.data));
     getUsers().then((data) => setUsers(data.data));
@@ -569,6 +610,7 @@ export default function Page() {
     });
   }, []);
 
+  // incidents + stats load now and refresh every 15s (real-time feed)
   useEffect(() => {
     const refresh = () => {
       getIncidents().then((res) => {
@@ -590,6 +632,7 @@ export default function Page() {
     return () => clearInterval(timer);
   }, []);
 
+  // header clock (set after mount so server and client markup match)
   useEffect(() => {
     const tick = () =>
       setNowLabel(
@@ -605,6 +648,49 @@ export default function Page() {
       clearInterval(timer);
     };
   }, []);
+
+  // announcements for the notification bell (refresh every 30s) + saved read state
+  useEffect(() => {
+    const load = () =>
+      getNotifications().then((res) => {
+        if (res.success) setAnnouncements(res.data);
+      });
+    load();
+    const timer = setInterval(load, 30000);
+    const saved = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(READ_KEY);
+        if (raw) setReadIds(JSON.parse(raw));
+      } catch {
+        // storage unavailable: everything just shows as unread
+      }
+    }, 0);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(saved);
+    };
+  }, []);
+
+  // close the bell panel on outside click or Escape
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (
+        notifRef.current &&
+        !notifRef.current.contains(event.target as Node)
+      )
+        setNotifOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNotifOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [notifOpen]);
 
   const userRows = useMemo(
     () =>
@@ -677,6 +763,7 @@ export default function Page() {
     [incidents, reportCategory, reportStatus, reportStart, reportEnd],
   );
 
+  // live chart data
   const liveCategoryData = (stats?.categories ?? []).map((c, i) => ({
     ...c,
     color: palette[i % palette.length],
@@ -694,9 +781,116 @@ export default function Page() {
     window.setTimeout(() => setToast(""), 2800);
   };
 
+  // ---- campus map ----
+  const activeIncidents = incidents.filter((i) => i.status !== "Resolved");
+  // older incidents have no saved building, so try to match their location text
+  const mapIncidents = activeIncidents
+    .filter((i) => i._id)
+    .map((i) => ({
+      ...i,
+      _id: i._id as string,
+      buildingId: i.buildingId ?? guessBuildingId(i.location),
+    }));
+  const unpinnedCount = mapIncidents.filter((i) => !i.buildingId).length;
+  const panelBuildingId = selectedIncident
+    ? (selectedIncident.buildingId ?? guessBuildingId(selectedIncident.location))
+    : null;
+
+  const openIncidentById = (id: string) => {
+    const found = incidents.find((i) => i._id === id);
+    if (found) setSelectedIncident(found);
+  };
+
+  // "View on campus map": leave the panel, jump to the map, fly to the building
+  const viewOnMap = (incident: Incident) => {
+    const id = incident.buildingId ?? guessBuildingId(incident.location);
+    setPage("dashboard");
+    setSelectedIncident(null);
+    setMapHighlightId(incident._id);
+    if (id) {
+      setSelectedBuildingId(id);
+      setFocusBuildingId(id);
+      setFocusKey((key) => key + 1);
+    } else {
+      notify("No building saved for this incident yet. Choose one under “Pin on map”.");
+    }
+    window.setTimeout(
+      () =>
+        mapSectionRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        }),
+      150,
+    );
+  };
+
+  const pinToBuilding = async (value: string) => {
+    if (!selectedIncident?._id) return;
+    const res = await updateIncident(selectedIncident._id, {
+      buildingId: value ? Number(value) : null,
+    });
+    if (!res.success) return notify(res.message);
+    applyIncident(res.data);
+    notify(value ? "Incident pinned on the map" : "Map pin removed");
+  };
+
+  // ---- notification bell ----
+  const markRead = (ids: string[]) => {
+    const next = Array.from(new Set([...readIds, ...ids])).slice(-500);
+    setReadIds(next);
+    try {
+      localStorage.setItem(READ_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const notices = [
+    // new reports nobody has acknowledged yet
+    ...incidents
+      .filter((i) => i.status === "Reported" && i._id)
+      .map((i) => ({
+        id: `i:${i._id}`,
+        title: `New report: ${i.category}`,
+        description: `${i.id} · ${i.location}`,
+        time: i.createdAt ? timeAgo(i.createdAt) : "",
+        icon: Siren,
+        tone: "bg-destructive/10 text-destructive",
+        onOpen: () => setSelectedIncident(i),
+      })),
+    // accounts waiting for approval
+    ...users
+      .filter((u) => !u.status)
+      .map((u) => ({
+        id: `u:${u._id}`,
+        title: "Account awaiting approval",
+        description: `${u.fullName} · ${u.role}`,
+        time: "",
+        icon: UserPlus,
+        tone: "bg-chart-3/10 text-chart-3",
+        onOpen: () => {
+          setPage("users");
+          setUserStatusFilter("Inactive");
+          setUserSearch(u.fullName);
+        },
+      })),
+    // announcements sent by security/admin
+    ...announcements.slice(0, 5).map((a) => ({
+      id: `n:${a._id}`,
+      title: a.title,
+      description: `${a.type} · ${a.createdBy}`,
+      time: timeAgo(a.createdAt),
+      icon: Megaphone,
+      tone: "bg-primary/10 text-primary",
+      onOpen: () => {},
+    })),
+  ];
+  const unreadNotices = notices.filter((n) => !readIds.includes(n.id));
+
   const saveUser = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
 
+    // add a new user
     if (!editingUserId) {
       const password = String(
         new FormData(e.currentTarget).get("password") ?? "",
@@ -709,6 +903,7 @@ export default function Page() {
       return notify("New user added successfully");
     }
 
+    // edit an existing user
     const res = await updateUser(editingUserId, userForm);
     if (!res.success) return notify(res.message);
 
@@ -811,7 +1006,7 @@ export default function Page() {
     notify("Category deleted");
   };
 
-
+  // swaps an updated incident (from the API) into the list and the open panel
   const applyIncident = (raw: IncidentProp) => {
     const updated = toIncident(raw);
     setIncidents((current) =>
@@ -1102,6 +1297,111 @@ export default function Page() {
             </div>
           </section>
         </div>
+        <section
+          ref={mapSectionRef}
+          className="overflow-hidden rounded-xl border border-border bg-card"
+        >
+          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-4 sm:px-5">
+            <div>
+              <h3 className="text-sm font-bold">Campus map</h3>
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                Live location of active incidents
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMapResetKey((key) => key + 1);
+                setSelectedBuildingId(null);
+                setMapHighlightId(undefined);
+              }}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-input bg-background px-3 text-xs font-semibold hover:bg-accent"
+            >
+              <MapPin className="size-4" /> Recenter
+            </button>
+          </div>
+          <div className="relative m-3 h-105 overflow-hidden rounded-lg border border-border sm:m-4 sm:h-125">
+            <CampusMap3D
+              incidents={mapIncidents}
+              selectedIncidentId={selectedIncident?._id ?? mapHighlightId}
+              selectedBuildingId={selectedBuildingId}
+              resetKey={mapResetKey}
+              focusBuildingId={focusBuildingId}
+              focusKey={focusKey}
+              onSelectIncident={openIncidentById}
+              onSelectBuilding={setSelectedBuildingId}
+            />
+            {selectedBuildingId && buildingById(selectedBuildingId) && (
+              <div className="absolute left-3 top-3 z-20 w-64 max-w-[calc(100%-1.5rem)] rounded-xl border border-border bg-card/95 p-3 shadow-lg backdrop-blur">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-semibold text-muted-foreground">
+                      Building {selectedBuildingId}
+                    </span>
+                    <strong className="mt-0.5 block text-xs leading-4">
+                      {buildingById(selectedBuildingId)?.name}
+                    </strong>
+                    <span className="mt-1 block text-[10px] text-muted-foreground">
+                      {buildingById(selectedBuildingId)?.function}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close building details"
+                    onClick={() => setSelectedBuildingId(null)}
+                    className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-accent"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+                <div className="mt-3 space-y-1.5 border-t border-border pt-2">
+                  {mapIncidents
+                    .filter((i) => i.buildingId === selectedBuildingId)
+                    .map((i) => (
+                      <button
+                        type="button"
+                        key={i._id}
+                        onClick={() => openIncidentById(i._id)}
+                        className="flex w-full items-center justify-between gap-2 rounded-lg bg-muted/60 px-2 py-1.5 text-left text-[10px] hover:bg-accent"
+                      >
+                        <span className="min-w-0 truncate font-semibold">
+                          {i.category}
+                        </span>
+                        <StatusBadge status={i.status} />
+                      </button>
+                    ))}
+                  {mapIncidents.filter(
+                    (i) => i.buildingId === selectedBuildingId,
+                  ).length === 0 && (
+                    <p className="text-[10px] text-muted-foreground">
+                      No active incidents here.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+            {unpinnedCount > 0 && (
+              <span className="absolute right-3 top-3 z-20 max-w-56 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-[10px] text-muted-foreground shadow-sm">
+                {unpinnedCount} incident(s) aren&apos;t pinned. Open one and
+                choose a building under “Pin on map”.
+              </span>
+            )}
+            <div className="absolute bottom-3 left-3 z-20 flex flex-wrap gap-3 rounded-lg border border-border bg-card/95 px-3 py-2 text-[10px] shadow-sm">
+              <span className="flex items-center gap-1.5">
+                <i className="size-2 rounded-full bg-destructive" /> Reported
+              </span>
+              <span className="flex items-center gap-1.5">
+                <i className="size-2 rounded-full bg-chart-3" /> Acknowledged
+              </span>
+              <span className="flex items-center gap-1.5">
+                <i className="size-2 rounded-full bg-primary" /> Responding
+              </span>
+            </div>
+            <span className="pointer-events-none absolute bottom-3 right-3 z-20 hidden rounded-md bg-card/90 px-2 py-1 text-[10px] text-muted-foreground sm:block">
+              Drag to rotate · scroll to zoom · right-drag to pan
+            </span>
+          </div>
+        </section>
         <div className="flex items-end justify-between gap-3">
           <PageTitle
             title="Real-time Incident Feed"
@@ -1853,15 +2153,91 @@ export default function Page() {
                 >
                   <LogOut className="size-4" />
                 </button>
-                <button
-                  type="button"
-                  aria-label="Notifications"
-                  onClick={() => notify("You are all caught up")}
-                  className="relative grid size-9 place-items-center rounded-lg border border-border bg-card hover:bg-accent"
-                >
-                  <Bell className="size-4" />
-                  <span className="absolute right-2 top-2 size-1.5 rounded-full bg-destructive" />
-                </button>
+                <div ref={notifRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label="Notifications"
+                    aria-expanded={notifOpen}
+                    onClick={() => setNotifOpen((open) => !open)}
+                    className="relative grid size-9 place-items-center rounded-lg border border-border bg-card hover:bg-accent"
+                  >
+                    <Bell className="size-4" />
+                    {unreadNotices.length > 0 && (
+                      <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
+                        {unreadNotices.length > 9 ? "9+" : unreadNotices.length}
+                      </span>
+                    )}
+                  </button>
+                  {notifOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Notifications"
+                      className="absolute right-0 top-11 z-50 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-border bg-card shadow-xl"
+                    >
+                      <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+                        <div>
+                          <strong className="text-sm">Notifications</strong>
+                          <span className="ml-2 text-[10px] text-muted-foreground">
+                            {unreadNotices.length} unread
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={unreadNotices.length === 0}
+                          onClick={() => markRead(notices.map((n) => n.id))}
+                          className="text-[11px] font-semibold text-primary disabled:opacity-40"
+                        >
+                          Mark all read
+                        </button>
+                      </div>
+                      <div className="max-h-96 divide-y divide-border overflow-y-auto">
+                        {notices.map((notice) => {
+                          const NoticeIcon = notice.icon;
+                          const unread = !readIds.includes(notice.id);
+                          return (
+                            <button
+                              key={notice.id}
+                              type="button"
+                              onClick={() => {
+                                markRead([notice.id]);
+                                setNotifOpen(false);
+                                notice.onOpen();
+                              }}
+                              className={`flex w-full items-start gap-3 p-3 text-left hover:bg-accent ${unread ? "bg-primary/5" : ""}`}
+                            >
+                              <span
+                                className={`grid size-9 shrink-0 place-items-center rounded-lg ${notice.tone}`}
+                              >
+                                <NoticeIcon className="size-4" />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <strong className="block truncate text-xs">
+                                  {notice.title}
+                                </strong>
+                                <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                                  {notice.description}
+                                </span>
+                                {notice.time && (
+                                  <span className="mt-1 block text-[10px] text-muted-foreground">
+                                    {notice.time}
+                                  </span>
+                                )}
+                              </span>
+                              {unread && (
+                                <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />
+                              )}
+                            </button>
+                          );
+                        })}
+                        {notices.length === 0 && (
+                          <p className="p-6 text-center text-xs text-muted-foreground">
+                            You&apos;re all caught up.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
             <nav
@@ -2159,11 +2535,26 @@ export default function Page() {
                   </p>
                 </div>
               </div>
-              <div className="relative grid h-32 place-items-center overflow-hidden rounded-xl bg-muted">
-                <MapPin className="size-8 fill-destructive text-destructive" />
-                <span className="absolute bottom-2 rounded-md bg-background px-2 py-1 text-[10px] font-semibold">
-                  {selectedIncident.location}
-                </span>
+              <div className="relative h-48 overflow-hidden rounded-xl border border-border">
+                <CampusMap3D
+                  key={selectedIncident._id ?? selectedIncident.id}
+                  incidents={[
+                    {
+                      ...selectedIncident,
+                      _id: selectedIncident._id ?? selectedIncident.id,
+                      buildingId: panelBuildingId,
+                    },
+                  ]}
+                  selectedIncidentId={selectedIncident._id ?? selectedIncident.id}
+                  selectedBuildingId={panelBuildingId}
+                  focusBuildingId={panelBuildingId}
+                  focusKey={1}
+                />
+                {!panelBuildingId && (
+                  <span className="pointer-events-none absolute inset-x-3 top-3 z-20 rounded-lg border border-border bg-card/95 px-2.5 py-1.5 text-center text-[10px] text-muted-foreground shadow-sm">
+                    No building on the map yet. Choose one under “Pin on map”.
+                  </span>
+                )}
               </div>
               <section className="border-b border-border pb-4">
                 <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">
@@ -2172,14 +2563,32 @@ export default function Page() {
                 <p className="mt-1 text-sm font-semibold">
                   {selectedIncident.location}
                 </p>
-                <a
-                  href={`https://maps.google.com/?q=${encodeURIComponent(selectedIncident.location)}`}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  type="button"
+                  onClick={() => viewOnMap(selectedIncident)}
                   className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-primary"
                 >
-                  <MapPin className="size-3.5" /> View map
-                </a>
+                  <MapPin className="size-3.5" /> View on campus map
+                </button>
+                <label className="mt-3 block text-[10px] font-semibold text-muted-foreground">
+                  Pin on map
+                  <select
+                    value={selectedIncident.buildingId ?? ""}
+                    onChange={(event) => pinToBuilding(event.target.value)}
+                    className="mt-1 min-h-9 w-full rounded-lg border border-input bg-background px-2 text-xs font-normal text-foreground"
+                  >
+                    <option value="">
+                      {guessBuildingId(selectedIncident.location)
+                        ? `Not saved (matched building ${guessBuildingId(selectedIncident.location)} from the location text)`
+                        : "Not pinned"}
+                    </option>
+                    {CAMPUS_BUILDINGS.map((building) => (
+                      <option key={building.id} value={building.id}>
+                        {building.id}. {building.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </section>
               <section className="border-b border-border pb-4">
                 <span className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">

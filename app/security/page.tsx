@@ -44,6 +44,7 @@ import {
   guessBuildingId,
 } from "@/lib/campus";
 
+// three.js can only run in the browser
 const CampusMap3D = dynamic(() => import("@/app/components/CampusMap3D"), {
   ssr: false,
   loading: () => (
@@ -79,6 +80,8 @@ const timeAgoFrom = (iso: string, now: number) => {
   if (hrs < 24) return `${hrs} hr ago`;
   return `${Math.floor(hrs / 24)} d ago`;
 };
+
+const READ_KEY = "safecampus:security-read-notices";
 
 const manilaDay = (value: string | number) =>
   new Date(value).toLocaleDateString("en-CA", { timeZone: "Asia/Manila" });
@@ -135,6 +138,9 @@ export default function SecurityPage() {
     null,
   );
   const [mapResetKey, setMapResetKey] = useState(0);
+  const [readIds, setReadIds] = useState<string[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifRef = useRef<HTMLDivElement>(null);
   const [focusBuildingId, setFocusBuildingId] = useState<number | null>(null);
   const [focusKey, setFocusKey] = useState(0);
   const [mapHighlightId, setMapHighlightId] = useState<string | undefined>();
@@ -156,12 +162,14 @@ export default function SecurityPage() {
     faculty: false,
   });
 
+  // who is logged in (one time)
   useEffect(() => {
     getMe().then((res) => {
       if (res.success) setMe(res.data);
     });
   }, []);
 
+  // incidents + announcements load now and refresh every 15s
   useEffect(() => {
     const refresh = () => {
       getIncidents().then((res) => {
@@ -183,6 +191,7 @@ export default function SecurityPage() {
     return () => clearInterval(timer);
   }, []);
 
+  // clock (also drives the "x min ago" labels)
   useEffect(() => {
     const tick = () => setNow(Date.now());
     const first = setTimeout(tick, 0);
@@ -192,6 +201,40 @@ export default function SecurityPage() {
       clearInterval(timer);
     };
   }, []);
+
+  // saved "read" state for the bell
+  useEffect(() => {
+    const saved = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(READ_KEY);
+        if (raw) setReadIds(JSON.parse(raw));
+      } catch {
+        // storage unavailable: everything just shows as unread
+      }
+    }, 0);
+    return () => clearTimeout(saved);
+  }, []);
+
+  // close the bell panel on outside click or Escape
+  useEffect(() => {
+    if (!notifOpen) return;
+    const onDown = (event: MouseEvent) => {
+      if (
+        notifRef.current &&
+        !notifRef.current.contains(event.target as Node)
+      )
+        setNotifOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNotifOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [notifOpen]);
 
   const ago = (iso: string) => timeAgoFrom(iso, now);
 
@@ -215,7 +258,7 @@ export default function SecurityPage() {
   );
 
   const activeIncidents = incidents.filter((i) => i.status !== "Resolved");
-
+  // older incidents have no saved building, so try to match their location text
   const mapIncidents = activeIncidents.map((i) => ({
     ...i,
     buildingId: i.buildingId ?? guessBuildingId(i.location),
@@ -230,7 +273,62 @@ export default function SecurityPage() {
       i.status === "Resolved" && i.resolvedAt && manilaDay(i.resolvedAt) === today,
   ).length;
 
+  // ---- notification bell ----
+  const markRead = (ids: string[]) => {
+    const next = Array.from(new Set([...readIds, ...ids])).slice(-500);
+    setReadIds(next);
+    try {
+      localStorage.setItem(READ_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
 
+  const notices = [
+    // new reports nobody has picked up yet
+    ...incidents
+      .filter(
+        (i) =>
+          i.status === "Reported" && !(me && i.assignedTo?._id === me._id),
+      )
+      .map((i) => ({
+        id: `i:${i._id}`,
+        title: `New report: ${i.category}`,
+        description: `${i.id} · ${i.location}`,
+        time: ago(i.createdAt),
+        icon: Siren,
+        tone: "bg-destructive/10 text-destructive",
+        onOpen: () => setSelectedIncident(i),
+      })),
+    // incidents assigned to me that are still open
+    ...myAssignments
+      .filter((i) => i.status !== "Resolved")
+      .map((i) => ({
+        id: `a:${i._id}`,
+        title: `Assigned to you: ${i.category}`,
+        description: `${i.id} · ${i.location}`,
+        time: ago(i.createdAt),
+        icon: ClipboardList,
+        tone: "bg-primary/10 text-primary",
+        onOpen: () => {
+          setActiveTab("assignments");
+          setSelectedIncident(i);
+        },
+      })),
+    // announcements
+    ...announcements.slice(0, 5).map((a) => ({
+      id: `n:${a._id}`,
+      title: a.title,
+      description: `${a.type} · ${a.createdBy}`,
+      time: ago(a.createdAt),
+      icon: Megaphone,
+      tone: "bg-chart-3/10 text-chart-3",
+      onOpen: () => setActiveTab("announcement"),
+    })),
+  ];
+  const unreadNotices = notices.filter((n) => !readIds.includes(n.id));
+
+  // swaps an updated incident (from the API) into the list and the open panel
   const applyIncident = (updated: SecurityIncident) => {
     setIncidents((current) =>
       current.map((i) => (i._id === updated._id ? updated : i)),
@@ -238,6 +336,7 @@ export default function SecurityPage() {
     setSelectedIncident(updated);
   };
 
+  // "View map": leave the panel, jump to the map and fly to the building
   const viewOnMap = (incident: SecurityIncident) => {
     const id = incident.buildingId ?? guessBuildingId(incident.location);
     setActiveTab("dashboard");
@@ -987,7 +1086,7 @@ export default function SecurityPage() {
         </aside>
 
         <div className="min-w-0">
-          <header className="sticky top-0 z-10 border-b border-border bg-background/95 backdrop-blur">
+          <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur">
             <div className="flex min-h-17 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
               <div className="flex min-w-0 items-center gap-3 lg:hidden">
                 <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground">
@@ -1015,15 +1114,91 @@ export default function SecurityPage() {
                 <span className="grid size-9 place-items-center rounded-full bg-primary/10 text-xs font-bold text-primary">
                   {initials(me?.fullName)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => notify("You are all caught up")}
-                  aria-label="Notifications"
-                  className="relative grid size-9 place-items-center rounded-lg border border-border bg-card hover:bg-accent"
-                >
-                  <Bell className="size-4" />
-                  <span className="absolute right-2 top-2 size-1.5 rounded-full bg-destructive" />
-                </button>
+                <div ref={notifRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setNotifOpen((open) => !open)}
+                    aria-label="Notifications"
+                    aria-expanded={notifOpen}
+                    className="relative grid size-9 place-items-center rounded-lg border border-border bg-card hover:bg-accent"
+                  >
+                    <Bell className="size-4" />
+                    {unreadNotices.length > 0 && (
+                      <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-destructive px-1 text-[9px] font-bold text-destructive-foreground">
+                        {unreadNotices.length > 9 ? "9+" : unreadNotices.length}
+                      </span>
+                    )}
+                  </button>
+                  {notifOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="Notifications"
+                      className="fixed inset-x-4 top-18 z-50 overflow-hidden rounded-xl border border-border bg-card shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80"
+                    >
+                      <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+                        <div>
+                          <strong className="text-sm">Notifications</strong>
+                          <span className="ml-2 text-[10px] text-muted-foreground">
+                            {unreadNotices.length} unread
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={unreadNotices.length === 0}
+                          onClick={() => markRead(notices.map((n) => n.id))}
+                          className="text-[11px] font-semibold text-primary disabled:opacity-40"
+                        >
+                          Mark all read
+                        </button>
+                      </div>
+                      <div className="max-h-96 divide-y divide-border overflow-y-auto">
+                        {notices.map((notice) => {
+                          const NoticeIcon = notice.icon;
+                          const unread = !readIds.includes(notice.id);
+                          return (
+                            <button
+                              key={notice.id}
+                              type="button"
+                              onClick={() => {
+                                markRead([notice.id]);
+                                setNotifOpen(false);
+                                notice.onOpen();
+                              }}
+                              className={`flex w-full items-start gap-3 p-3 text-left hover:bg-accent ${unread ? "bg-primary/5" : ""}`}
+                            >
+                              <span
+                                className={`grid size-9 shrink-0 place-items-center rounded-lg ${notice.tone}`}
+                              >
+                                <NoticeIcon className="size-4" />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <strong className="block truncate text-xs">
+                                  {notice.title}
+                                </strong>
+                                <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">
+                                  {notice.description}
+                                </span>
+                                {notice.time && (
+                                  <span className="mt-1 block text-[10px] text-muted-foreground">
+                                    {notice.time}
+                                  </span>
+                                )}
+                              </span>
+                              {unread && (
+                                <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" />
+                              )}
+                            </button>
+                          );
+                        })}
+                        {notices.length === 0 && (
+                          <p className="p-6 text-center text-xs text-muted-foreground">
+                            You&apos;re all caught up.
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => logoutFunc().then(() => router.replace("/"))}
